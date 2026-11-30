@@ -59,11 +59,18 @@ import top_leads_score  # noqa: E402
 
 PRESET_01_UUID = "4881671f-526c-440f-add2-97564c89d069"
 P1_TAG = "Priority 1"
-LIST_PREFIX = "Jackson - Priority 1 - "
-# P1 rung lists. The batch takes the highest Top Leads score first across every rung (Kaycie
-# 2026-11-13, top_leads_score.py); a record's lowest doors-per-deal rung breaks ties (the order used
-# from 2026-11-07). Rungs already in presets 01/02 get no head start.
-_RUNGS = [
+JACKSON = "Jackson - Priority 1 - "
+STL_COUNTY = "St. Louis County - Priority 1 - "   # added 2026-11-29 (Kaycie): Jackson P1 supply ran thin
+STL_CITY = "St. Louis City - Priority 1 - "       # Wave A (approved 2026-11-29), SiftMap presets built 2026-11-13
+GREENE = "Greene - Priority 1 - "                 # Wave A (approved 2026-11-29), SiftMap presets built 2026-11-13
+LIST_PREFIX = JACKSON                              # legacy name, Jackson only
+# Markets whose P1 rung lists are SiftMap presets already limited to that county's top-25 P1
+# neighborhoods. Their records get the Top Leads neighborhood points without a name list in config.
+NBHD_GATED_PREFIXES = (STL_COUNTY, STL_CITY, GREENE)
+# P1 rung lists (full list titles). The batch takes the highest Top Leads score first across every
+# rung and market (Kaycie 2026-11-13, top_leads_score.py); a record's lowest doors-per-deal rung breaks
+# ties (the order used from 2026-11-07). Rungs already in presets 01/02 get no head start.
+_RUNGS = [JACKSON + r for r in (
     "Out-of-State + Vacant - 12.3 doors per deal",
     "Free & Clear + Out-of-State + Vacant - 10.7 doors per deal",
     "Free & Clear + Vacant - 18.9 doors per deal",
@@ -77,12 +84,42 @@ _RUNGS = [
     # Added 2026-11-13 (Kaycie): the two foreclosure rungs the top-up never searched.
     "Absentee + Notice of Default - 1.7 doors per deal",
     "Notice of Default - 7.1 doors per deal",
-]
+)] + [STL_COUNTY + r for r in (
+    # St. Louis County wave-1 SiftMap presets (built 2026-11-13), all 7 rungs.
+    "Absentee + Free & Clear + Vacant - 12.9 doors per deal",
+    "Absentee + High Equity + Vacant - 13.2 doors per deal",
+    "Absentee + Notice of Default - 1.9 doors per deal",
+    "Free & Clear + Out-of-State + Vacant - 9.0 doors per deal",
+    "High Equity + Out-of-State + Vacant - 9.7 doors per deal",
+    "Notice of Default - 6.0 doors per deal",
+    "Out-of-State + Vacant - 13.3 doors per deal",
+)] + [STL_CITY + r for r in (
+    # St. Louis City wave-1 SiftMap presets (built 2026-11-13), all 6 rungs.
+    "Free & Clear + Out-of-State + Vacant - 8.0 doors per deal",
+    "Other Lien + Vacant - 10.5 doors per deal",
+    "Out-of-State + Other Lien - 7.0 doors per deal",
+    "Out-of-State + Vacant - 9.6 doors per deal",
+    "Free & Clear + Tired Landlord + Vacant - 12.2 doors per deal",
+    "Free & Clear + Out-of-State - 11.3 doors per deal",
+)] + [GREENE + r for r in (
+    # Greene wave-1 SiftMap presets (built 2026-11-13), all 6 rungs.
+    "Notice of Default - 3.8 doors per deal",
+    "Absentee + Free & Clear + Vacant - 11.8 doors per deal",
+    "High Equity + Vacant - 10.8 doors per deal",
+    "Free & Clear + Tired Landlord + Vacant - 12.0 doors per deal",
+    "Zombie - 5.0 doors per deal",
+    "Out-of-State + Vacant - 7.1 doors per deal",
+)]
 
 
 def doors_per_deal(rung: str) -> float:
     m = re.search(r"([\d.]+) doors per deal", rung)
     return float(m.group(1)) if m else float("inf")
+
+
+def short_rung(title: str) -> str:
+    """'Jackson - Priority 1 - Notice of Default - 7.1 doors per deal' -> 'Jackson - Notice of Default - 7.1 doors per deal'."""
+    return title.replace(" - Priority 1 - ", " - ", 1)
 
 
 RUNGS = sorted(_RUNGS, key=doors_per_deal)
@@ -105,6 +142,9 @@ BACKUP_DIR = STATE_DIR.parent / "account_backups"
 MIN_EQUITY = 30.0                    # known equity below this is suppressed; unknown equity is kept
 RECENT_SOLD_DAYS = 365               # a sale this recent means the owner on file may be stale
 SUPPRESS_TAGS = ("Do Not Market", "ZZ STOP GO", "Entity Owner", "Entity Classification Hold", "Sold", "recently sold", "Negative Equity")
+# Duplex/multi-unit is off the buy box (Kaycie 2026-11-10). DataSift's `units` can say 1 on a duplex
+# (6918 College, 2026-11-29), so structure_type is checked too.
+MULTI_UNIT_RE = re.compile(r"duplex|triplex|fourplex|quadruplex|multi|apartment|[2-9]\s*units?", re.I)
 # Statuses on ANY of the owner's properties that keep the owner out of a new batch.
 DECLINE_STATUSES = ("not_interested", "Dead Lead", "lost_deal")
 ACTIVE_STATUSES = ("new_lead", "No Contact New Lead", "Cold Lead", "Warm Lead", "Hot Lead", "Ghosting Lead",
@@ -259,6 +299,29 @@ def dp_cleared(tags: list[str]) -> bool:
     return DP_RESEARCHED_TAG in tags and DP_REVIEW_TAG[1] not in tags and DEEP_PROSPECTING_TAG[1] not in tags
 
 
+# Phone-enrichment state (p1_enrich.py runs just before the top-up). Defined here, not imported,
+# because p1_enrich imports this module. Only "confirmed" records are tagged Mail Only; a record still
+# waiting on a score or a first trace is held and retried next Friday, so a failed or capped enrich
+# never disqualifies it. Paid work is not repeated: the Traced tag stops a second trace and a scored
+# phone (tier or litigator tag) is never re-scored.
+ENRICH_TRACED_TAG = "P1 Enrich - Traced"
+PHONE_SCORED_TAGS = {"Dial First", "Dial Second", "Dial Third", "Dial Fourth", "Drop", "Litigator Risk - DNC"}
+
+
+def phone_state(d: dict) -> str:
+    """For a record with no Dial First/Second mobile: 'pending: <why>' (enrich can still help) or 'confirmed'."""
+    phones = (d.get("owner") or {}).get("phones") or []
+    unscored = [p for p in phones if len(re.sub(r"\D", "", str(p.get("number") or ""))[-10:]) == 10
+                and not PHONE_SCORED_TAGS & set(p.get("tags") or [])
+                and p.get("type") in ("MOBILE", "UNKNOWN", None, "")]
+    if unscored:
+        return "pending: unscored mobile/unknown phone"
+    tags = {t if isinstance(t, str) else (t.get("title") or "") for t in (d.get("tags") or [])}
+    if ENRICH_TRACED_TAG not in tags:
+        return "pending: not yet traced"
+    return "confirmed"
+
+
 def skip_reason(d: dict) -> str | None:
     """Why a property detail can't go into the batch, or None if it can (phone checked separately)."""
     tags = [t if isinstance(t, str) else (t.get("title") or "") for t in (d.get("tags") or [])]
@@ -284,7 +347,17 @@ def skip_reason(d: dict) -> str | None:
         return "dnc/opt_out"
     if (d.get("sms_attempts") or 0) or (d.get("predictivecall_attempts") or 0):
         return "prior text/dialer attempts"
+    if multi_unit(d):
+        return "duplex/multi-unit (off buy box)"
     return suppress_reason(d)
+
+
+def multi_unit(d: dict) -> bool:
+    try:
+        units = int(float(d.get("units") or 0))
+    except (TypeError, ValueError):
+        units = 0
+    return units > 1 or bool(MULTI_UNIT_RE.search(d.get("structure_type") or ""))
 
 
 def load_presets(api: Sift) -> tuple[dict, dict]:
@@ -318,11 +391,11 @@ def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | N
 
     rungs, missing = [], []
     for r in RUNGS:
-        lst = lists.get(LIST_PREFIX + r)
+        lst = lists.get(r)
         if not lst:
-            missing.append(r)
+            missing.append(short_rung(r))
             continue
-        rungs.append({"name": r, "uuid": lst["uuid"], "count": lst.get("properties_count") or lst.get("count"),
+        rungs.append({"name": short_rung(r), "nbhd_gated": r.startswith(NBHD_GATED_PREFIXES), "uuid": lst["uuid"], "count": lst.get("properties_count") or lst.get("count"),
                       "used": lst["uuid"] in used_uuids})
     used = [r for r in rungs if r["used"]]
 
@@ -356,7 +429,7 @@ def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | N
     idx = idx or OwnerIndex(api)
     if pinned is not None:
         target = len(pinned)
-    eligible, mail_only, skipped, seen, pool_by_rung = [], [], Counter(), set(), {}
+    eligible, mail_only, enrich_pending, skipped, seen, pool_by_rung = [], [], [], Counter(), set(), {}
     cands = []  # (uuid, rung, rung position) in doors-per-deal order
     for pos, r in enumerate(rungs):
         must = r.get("must") or dict(base, any_lists=[r["uuid"]], any_tags=[p1_uuid])
@@ -384,7 +457,7 @@ def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | N
         if why := skip_reason(d):
             skipped[why] += 1
             continue
-        s = top_leads_score.score(d)
+        s = top_leads_score.score(d, nbhd_gated=bool(r.get("nbhd_gated")))
         scored.append((-s["score"], pos, i, u, r, d, s))
     scored.sort(key=lambda t: t[:3])
 
@@ -418,8 +491,11 @@ def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | N
         elif rec["best_phone"]:
             eligible.append(rec)
             took_by_rung[r["uuid"]] += 1
-        else:
+        elif (ps := phone_state(d)) == "confirmed":
             mail_only.append(rec)
+        else:
+            rec["phone_state"] = ps
+            enrich_pending.append(rec)
     # A rung not yet in presets 01/02 is added once it supplies a record.
     added = [r for r in rungs if not r["used"] and took_by_rung[r["uuid"]]]
 
@@ -433,9 +509,9 @@ def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | N
             rec["line"] = pinned[rec["uuid"]]
         if missing_pinned := [u for u in pinned if u not in seen]:
             skipped["pinned record not in a P1 rung search"] = len(missing_pinned)
-        if mail_only:  # a pinned record that lost its phone is held, not moved to Mail Only
-            skipped["pinned record has no usable phone"] = len(mail_only)
-            mail_only = []
+        if mail_only or enrich_pending:  # a pinned record that lost its phone is held, not moved to Mail Only
+            skipped["pinned record has no usable phone"] = len(mail_only) + len(enrich_pending)
+            mail_only, enrich_pending = [], []
     for rec in eligible:
         cur = rec["current_primary"]
         cur = cur.get("number") if isinstance(cur, dict) else cur
@@ -445,7 +521,7 @@ def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | N
             "rungs_used": [r["name"] for r in used], "rungs_added": [r["name"] for r in added],
             "rungs_added_uuids": [r["uuid"] for r in added],
             "rungs_missing": missing, "pool_by_rung": pool_by_rung, "eligible": eligible,
-            "mail_only": mail_only, "skipped": dict(skipped), "pinned": pinned is not None,
+            "mail_only": mail_only, "enrich_pending": enrich_pending, "skipped": dict(skipped), "pinned": pinned is not None,
             "index_unreadable": idx.unreadable}
 
 
@@ -459,7 +535,11 @@ def report(p: dict, batch_date: str, target: int, live: bool = False, batch_exis
                      ("--force is overriding that and writing anyway" if live and force else
                       "a live run would refuse (this week's batch may already be written)"))
     lines += [f"Weekly top-up plan for {batch_date} ({mode}): "
-             f"{len(el)} of {target} ready, {len(p['mail_only'])} Mail Only"]
+             f"{len(el)} of {target} ready, {len(p['mail_only'])} Mail Only"
+             + (" (held, --no-mail-only)" if p.get("no_mail_only") else "")]
+    if pend := p.get("enrich_pending"):
+        lines.append(f"  Enrich pending (held, not Mail Only; retried next Friday): {len(pend)} ("
+                     + ", ".join(f"{k} {v}" for k, v in sorted(Counter(r["phone_state"] for r in pend).items())) + ")")
     if len(el) < target:
         lines.append(f"  SHORT by {target - len(el)}: ran out of rungs")
     lines.append("  Rungs already in presets 01/02: " + (", ".join(p["rungs_used"]) or "none"))
@@ -467,6 +547,8 @@ def report(p: dict, batch_date: str, target: int, live: bool = False, batch_exis
     if p["rungs_missing"]:
         lines.append("  Lists not found: " + ", ".join(p["rungs_missing"]))
     by_rung = Counter(r["rung"] for r in el)
+    lines.append("  By market: " + ", ".join(f"{k} {v}" for k, v in sorted(
+        Counter(r["rung"].split(" - ", 1)[0] for r in el).items())))
     for name, n in p["pool_by_rung"].items():
         lines.append(f"    {name}: {n} in list with a phone, taking {by_rung.get(name, 0)}")
     if scores := [r["score"] for r in el if r.get("score") is not None]:
@@ -569,7 +651,9 @@ def apply(api: Sift, p: dict, batch_date: str, force: bool = False) -> str:
             uu = [r["uuid"] for r in el if r["line"] == ln]
             if uu:
                 log["tagged"][ln] = add_tags(api, uu, [batch_title, f"SMS Line {ln}"])
-        if mail:
+        if mail and p.get("no_mail_only"):
+            log["mail_only_held"] = [r["uuid"] for r in mail]
+        elif mail:
             ensure_tag(api, MAIL_ONLY_TAG)
             add_tags(api, [r["uuid"] for r in mail], [MAIL_ONLY_TAG])
             log["mail_only"] = [r["uuid"] for r in mail]
@@ -721,6 +805,8 @@ def main() -> int:
         s.add_argument("--slack", action="store_true", help="post the report to Slack and Google Chat")
     pa.add_argument("--live", action="store_true", help="actually write to DataSift")
     pa.add_argument("--force", action="store_true", help="write even if this Monday's Batch tag exists")
+    pa.add_argument("--no-mail-only", action="store_true",
+                    help="don't tag Mail Only this run (the enrich step failed); list those records instead")
     for s in (pa, pv):
         s.add_argument("--only-between", help="HH:MM-HH:MM Central; do nothing outside it")
     for s in (pp, pa):
@@ -749,6 +835,7 @@ def main() -> int:
     except OSError as e:
         print(f"Could not save the owner-level index ({e}); validate will rebuild it.")
     p = plan(api, args.target, pinned=load_pinned(args.uuids_file) if args.uuids_file else None, idx=idx)
+    p["no_mail_only"] = bool(getattr(args, "no_mail_only", False))
     exists = f"Batch {batch_date}" in tag_uuids(api)
     text = report(p, batch_date, args.target, live=live, batch_exists=exists,
                   force=getattr(args, "force", False))

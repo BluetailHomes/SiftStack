@@ -39,7 +39,7 @@ class FakeApi:
 
     def call(self, path, method="GET", body=None, override=None):
         if path.startswith("/api/internal/list/"):
-            return {"results": [{"title": wt.LIST_PREFIX + wt.RUNGS[0], "uuid": LIST_UUID}]}
+            return {"results": [{"title": wt.RUNGS[0], "uuid": LIST_UUID}]}
         if path.startswith("/api/internal/tag/") and method == "GET":
             return {"results": [{"title": wt.P1_TAG, "uuid": P1_UUID}, {"title": pe.TRACED_TAG, "uuid": "t"}]}
         if method != "GET":

@@ -73,3 +73,6 @@ tests/diag_output/
 
 # Cloudflare wrangler local state (dispatcher/)
 .wrangler/
+
+# Playwright session (live smrtPhone login cookies)
+smrtphone_state.json

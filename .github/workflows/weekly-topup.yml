@@ -98,6 +98,7 @@ jobs:
           echo "python src/drip_exit_guard.py $ARGS"
           python src/drip_exit_guard.py $ARGS
       - name: Enrich auto-added P1 records (dry run unless P1_ENRICH_LIVE is "true")
+        id: enrich
         if: ${{ inputs.mode != 'validate-only' }}
         continue-on-error: true
         # 25, not 15: enrich hit its 15-min cap on 2026-11-13 (records past the cap wait a week).
@@ -122,9 +123,13 @@ jobs:
           REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           LIVE: ${{ vars.TOPUP_LIVE }}
+          # outcome (not conclusion): "failure"/"cancelled" even under continue-on-error.
+          ENRICH_OUTCOME: ${{ steps.enrich.outcome }}
         run: |
           ARGS="apply --slack"
           if [ "$LIVE" = "true" ]; then ARGS="$ARGS --live"; fi
+          # A failed or timed-out enrich must not turn its unfinished records into Mail Only.
+          if [ "$ENRICH_OUTCOME" != "success" ]; then ARGS="$ARGS --no-mail-only"; fi
           if [ "${{ inputs.gate }}" = "true" ]; then ARGS="$ARGS --only-between 18:00-20:00"; fi
           echo "python src/weekly_topup.py $ARGS"
           python src/weekly_topup.py $ARGS

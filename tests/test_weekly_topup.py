@@ -37,8 +37,8 @@ def test_report_shows_score_order():
 
 def test_rungs_include_notice_of_default_lowest_first():
     from weekly_topup import RUNGS
-    assert RUNGS[0] == "Absentee + Notice of Default - 1.7 doors per deal"
-    assert "Notice of Default - 7.1 doors per deal" in RUNGS
+    assert RUNGS[0] == "Jackson - Priority 1 - Absentee + Notice of Default - 1.7 doors per deal"
+    assert "Jackson - Priority 1 - Notice of Default - 7.1 doors per deal" in RUNGS
 
 
 def _index():

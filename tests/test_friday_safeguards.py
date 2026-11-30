@@ -526,7 +526,7 @@ def _fresh(n, **kw):
 class PlanApi(FakeApi):
     def call(self, path, method="GET", body=None):
         if path.startswith("/api/internal/list/"):
-            return {"results": [{"uuid": f"L{i}", "title": wt.LIST_PREFIX + r} for i, r in enumerate(wt.RUNGS)]}
+            return {"results": [{"uuid": f"L{i}", "title": r} for i, r in enumerate(wt.RUNGS)]}
         return super().call(path, method, body)
 
 
@@ -548,14 +548,16 @@ def test_pinned_plan_takes_exactly_the_reviewed_batch(tmp_path):
 def test_plan_takes_lowest_doors_per_deal_rung_first():
     assert [wt.doors_per_deal(r) for r in wt.RUNGS] == sorted(wt.doors_per_deal(r) for r in wt.RUNGS)
     old, new = _fresh("8165550101", owner={"uuid": "o-old"}), _fresh("8165550102", owner={"uuid": "o-new"})
-    old["_list"] = "L3"            # a rung already in preset 01, higher doors per deal
+    # a Jackson rung already in preset 01, higher doors per deal (same market, so neither gets gated nbhd points)
+    j = next(i for i, r in enumerate(wt.RUNGS) if i and r.startswith(wt.JACKSON))
+    old["_list"] = f"L{j}"
     new["_list"] = "L0"            # e.g. a fresh SiftMap auto-add in the lowest rung, not in preset 01 yet
     api = PlanApi({"old": old, "new": new}, tags=FakeApi.TAGS + [{"uuid": "t-p1", "title": wt.P1_TAG}])
-    p01 = {"uuid": wt.PRESET_01_UUID, "filters": {"must": {"any_lists": ["L3"]}}}
+    p01 = {"uuid": wt.PRESET_01_UUID, "filters": {"must": {"any_lists": [f"L{j}"]}}}
     with patch.object(wt, "load_presets", return_value=(p01, {"uuid": "p02"})):
         p = wt.plan(api, 1)
     assert [r["uuid"] for r in p["eligible"]] == ["new"]
-    assert p["rungs_added"] == [wt.RUNGS[0]] and p["rungs_added_uuids"] == ["L0"]
+    assert p["rungs_added"] == [wt.short_rung(wt.RUNGS[0])] and p["rungs_added_uuids"] == ["L0"]
 
 
 def test_pm_text_cap_goes_to_blitz_before_lane_b():
