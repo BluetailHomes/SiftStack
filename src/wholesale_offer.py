@@ -36,12 +36,36 @@ THIN_PCT = 0.20                          # cushion under 20% of required profit 
 BUYING_FIXED_DEFAULT = 1_000             # v3's escrow/attorney assumption; title is t x P
 SOP_DUE_DILIGENCE_DAYS = 14              # Assignment_Clause_SOP.docx
 
-# Gross assignment fee and Bluetail's expected share after EZREIClosings' 50%.
+# Gross assignment fee targets. Bluetail's share depends on who finds the end buyer
+# (the disposition arrangement), NOT on the county:
+#   tc_only - Bluetail finds the buyer; ezREI does transaction coordination only for a
+#             flat fee ($1,000-$3,000 confirmed 2026-11-29; $2,000 is a provisional
+#             modeling figure). Share = gross - TC fee.
+#   jv_5050 - ezREI dispo JV: 50/50 split, TC included, no separate fee. Share = gross x 50%.
+# Waterfall (2026-11-29): try our own buyer first (time-boxed), fall back to the JV.
+# The offer price uses GROSS only, so the arrangement never changes the offer.
 FEE_TIERS = {
-    "first_three": {"label": "Deals 1-3", "gross": 5_000, "net": 2_500},
-    "deal_four_plus": {"label": "Deal 4+", "gross": 10_000, "net": 5_000},
+    "first_three": {"label": "Deals 1-3", "gross": 5_000},
+    "deal_four_plus": {"label": "Deal 4+", "gross": 10_000},
 }
 DEFAULT_TIER = "first_three"             # Bluetail has closed 0 wholesale deals (2026-10-27)
+TC_FEE = 2_000                           # provisional; sensitivity range below
+TC_FEE_RANGE = (1_000, 3_000)
+DISPO_ARRANGEMENTS = ("tc_only", "jv_5050")
+DEFAULT_DISPO = "jv_5050"                # conservative until a buyer of our own is secured
+
+
+def fee_shares(gross: int, dispo: str = DEFAULT_DISPO, tc_fee: int = TC_FEE) -> dict:
+    """Bluetail's share of a gross assignment fee under each disposition arrangement."""
+    if dispo not in DISPO_ARRANGEMENTS:
+        raise ValueError(f"dispo must be one of {DISPO_ARRANGEMENTS}, got {dispo!r}")
+    tc_only = gross - tc_fee
+    jv = round(gross * 0.5)
+    return {"dispo": dispo, "tc_fee": tc_fee,
+            "net_tc_only": tc_only,
+            "net_tc_only_range": [gross - TC_FEE_RANGE[1], gross - TC_FEE_RANGE[0]],
+            "net_jv_5050": jv,
+            "net": tc_only if dispo == "tc_only" else jv}
 
 READY = "OFFER READY"
 REVIEW = "REVIEW REQUIRED"               # viable, but risks need Kaycie's acknowledgment
@@ -231,7 +255,9 @@ def underwrite(case: dict) -> dict:
     """The one authoritative wholesale calculation. Returns status, numbers, risks and reasons."""
     uw = case["underwriting"]
     tier_key = case.get("fee_tier") or DEFAULT_TIER
-    tier = FEE_TIERS[tier_key]
+    tier = dict(FEE_TIERS[tier_key])
+    tier.update(fee_shares(tier["gross"], case.get("dispo") or DEFAULT_DISPO,
+                           int(case.get("tc_fee") or TC_FEE)))
     pos = case.get("seller_position") or {}
     res = {"formula": FORMULA_VERSION, "fee_tier": {"key": tier_key, **tier}, "reasons": [],
            "assumed": list(uw.get("_assumed", [])), "risks": [], "letter_allowed": False}
@@ -396,7 +422,7 @@ def leak_check(text: str, case: dict, res: dict) -> list[str]:
     uw = case["underwriting"]
     internal = [uw["arv"], uw["rehab"], uw["holding_total"], uw["selling_total"], res.get("end_buyer_max"),
                 res.get("seller_ceiling"), res.get("required_profit"), res["fee_tier"]["gross"],
-                res["fee_tier"]["net"], (res.get("reference") or {}).get("mao_75")]
+                res["fee_tier"]["net_tc_only"], res["fee_tier"]["net_jv_5050"], res["fee_tier"]["tc_fee"], (res.get("reference") or {}).get("mao_75")]
     internal += [s["cushion"] for s in res.get("sensitivity", [])]
     for v in {abs(round(x)) for x in internal if x}:
         if v not in allowed and re.search(rf"(?<![\d,]){v:,}(?![\d,])|(?<!\d){v}(?!\d)", text):
@@ -480,8 +506,11 @@ def packet_md(case: dict, res: dict, version: str | None) -> str:
                 f"Required end-buyer profit: {m(res['required_profit'])} (greater of $20,000 or 10% of ARV; "
                 "a screening floor, not proof a buyer will take it)",
                 f"End-Buyer Max: {m(res['end_buyer_max'])}",
-                f"Fee tier: {tier['label']} - gross {m(tier['gross'])}, Bluetail share after EZREIClosings "
-                f"{m(tier['net'])} (configurable: fee_tier)",
+                f"Fee tier: {tier['label']} - gross {m(tier['gross'])} (configurable: fee_tier)",
+                f"Bluetail share - own buyer, ezREI TC only: {m(tier['net_tc_only'])} "
+                f"(TC {m(tier['tc_fee'])}; range {m(tier['net_tc_only_range'][0])}-{m(tier['net_tc_only_range'][1])}); "
+                f"ezREI 50/50 JV, TC included: {m(tier['net_jv_5050'])}. "
+                f"Planning basis: {tier['dispo']} (configurable: dispo)",
                 f"Seller Ceiling: {m(res['seller_ceiling'])}", "", "Costs not in the formula:"]
         out += [f"- {n}" for n in res["cost_notes"]]
     if res.get("offer") is not None:
