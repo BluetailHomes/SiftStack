@@ -59,7 +59,8 @@ CALLER_USER_UUID = "7cf06756-3bca-41be-9c02-ccc27b954007"
 PM_LINES = ["8166084051", "8167100226", "8167100554"]          # afternoon voicemail texts
 CALL_LINES = {"8167889485", "8167595422", "8167100448", "8167100146"}
 DRIP_LINES = {"8162545235", "8169553316", "8167889952", "8168971724", "8168971637",
-              "8166833277", "8166669978", "8169553059", "8163291107", "8166436610", "8169553022"}   # F-K added 2026-11-06
+              "8166833277", "8166669978", "8169553059", "8163291107", "8166436610", "8169553022",   # F-K added 2026-11-06
+              "3146960848", "3149408613", "3149408544", "3148972873", "3149408717", "3148181955"}   # St. Louis STL1-6 added 2026-11-29
 CALLBACK_LINE = "8169553574"
 # Legacy follow-up lines: KC (816) 788-9386, OK (405) 764-1708, NM (505) 520-1714.
 # Each lead is called, voicemailed and texted from its own market's line.
@@ -570,7 +571,7 @@ def drop_drip_primaries(api: Sift, to_send: list[dict], skipped: list[dict], mod
 # The P1 morning drip: 5 texts, one day apart, each 86400s after the last one actually went out,
 # so sends drift later every day. Its line comes from the drip's title ("... Morning Texts Line C ...").
 DRIP_SENDS = 5
-_DRIP_LINE_RE = re.compile(r"Morning Texts (Line [A-K])")
+_DRIP_LINE_RE = re.compile(r"Morning Texts (Line (?:STL[1-6]|[A-K]))")
 
 
 def drip_rows(api: Sift, uuid: str) -> list[dict]:
@@ -984,7 +985,8 @@ def run_audit_check(args) -> int:
 
 # ----------------------------------------------------------------- am start
 PRESET_01_TITLE = "01. New - Set to Prospecting"
-SMS_LINE_TAGS = tuple(f"SMS Line {x}" for x in "ABCDEFGHIJK")   # F-K added 2026-11-06
+SMS_LINE_TAGS = (tuple(f"SMS Line {x}" for x in "ABCDEFGHIJK")   # F-K added 2026-11-06
+                 + tuple(f"SMS Line STL{i}" for i in range(1, 7)))   # St. Louis 314 lines, 2026-11-29
 # At most 30 new records per line per Monday (approved 2026-11-06; was 9 from 2026-10-27). The weekly top-up
 # loads 14 per line across Lines A-K (150 total), which is what line_capacity() allows on a fresh Monday.
 # 30 is a ceiling, not a target: line_capacity() lowers it for texts the line already sent today,
@@ -1267,7 +1269,10 @@ EXTRA_FOLLOWUP_TEMPLATE = "Following up: is this {first}'s number? It's about {s
 SMS_LINE_NUMBERS = {"SMS Line A": "8162545235", "SMS Line B": "8169553316", "SMS Line C": "8167889952",
                     "SMS Line D": "8168971724", "SMS Line E": "8168971637",
                     "SMS Line F": "8166833277", "SMS Line G": "8166669978", "SMS Line H": "8169553059",
-                    "SMS Line I": "8163291107", "SMS Line J": "8166436610", "SMS Line K": "8169553022"}
+                    "SMS Line I": "8163291107", "SMS Line J": "8166436610", "SMS Line K": "8169553022",
+                    # St. Louis 314 lines (2026-11-29); new numbers, warm up at ~10 new records/line/week
+                    "SMS Line STL1": "3146960848", "SMS Line STL2": "3149408613", "SMS Line STL3": "3149408544",
+                    "SMS Line STL4": "3148972873", "SMS Line STL5": "3149408717", "SMS Line STL6": "3148181955"}
 EXTRA_TAGS = ("Dial First", "Dial Second", "Dial Third", "Dial Fourth")
 EXTRA_OK_MARKS = {"", "UNKNOWN", "NO_ANSWER"}
 EXTRA_LEDGER = STATE_DIR / "extra_texts_sent.json"
@@ -1471,6 +1476,7 @@ OUR_LINES = {
     "8168971724", "8168971637",
     "8166833277", "8166669978", "8169553059", "8163291107", "8166436610", "8169553022",
     "8169553401", "8169680577", "8167100239",   # legacy KC overflow drip lines (2026-11-16)
+    "3146960848", "3149408613", "3149408544", "3148972873", "3149408717", "3148181955",   # St. Louis STL1-6 (2026-11-29)
 }
 LINE_ALERT_AT = 20
 LINE_ALERT_STEP = 5

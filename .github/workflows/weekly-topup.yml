@@ -26,6 +26,10 @@ name: Weekly Top-up
 # and launches only what it lists. A failed validation does not fail the run,
 # so its not-ok marker is still the newest one and Monday launches nothing.
 #
+# mode validate-only (manual runs) skips every write step and only re-runs validate, so a batch
+# changed after Friday (lines retagged, records added by hand) gets a fresh readiness marker.
+# am-start takes the newest successful run's marker, so this one replaces Friday's.
+#
 # Before the top-up, src/p1_enrich.py scores unscored phones (Trestle) and skip
 # traces phoneless person owners (Tracerfy) on records SiftMap auto-added to the
 # rung lists, so they can make this week's batch. Paid + writes only when the
@@ -50,7 +54,7 @@ on:
       mode:
         description: Which job to run
         type: choice
-        options: [weekly-topup]
+        options: [weekly-topup, validate-only]
         default: weekly-topup
       gate:
         description: Apply the job's Central time window (the Cloudflare dispatcher sets this; leave off for a manual run)
@@ -75,6 +79,7 @@ jobs:
           python-version: '3.12'
       - run: pip install requests anthropic python-dotenv
       - name: Friday drip check (removes weekend-bound drips only if FRIDAY_DRIP_STOP_LIVE is "true")
+        if: ${{ inputs.mode != 'validate-only' }}
         continue-on-error: true
         timeout-minutes: 10
         env:
@@ -93,6 +98,7 @@ jobs:
           echo "python src/drip_exit_guard.py $ARGS"
           python src/drip_exit_guard.py $ARGS
       - name: Enrich auto-added P1 records (dry run unless P1_ENRICH_LIVE is "true")
+        if: ${{ inputs.mode != 'validate-only' }}
         continue-on-error: true
         # 25, not 15: enrich hit its 15-min cap on 2026-11-13 (records past the cap wait a week).
         timeout-minutes: 25
@@ -111,6 +117,7 @@ jobs:
           echo "python src/p1_enrich.py $ARGS"
           python src/p1_enrich.py $ARGS
       - name: Weekly top-up (dry run unless TOPUP_LIVE is "true")
+        if: ${{ inputs.mode != 'validate-only' }}
         env:
           REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
@@ -144,7 +151,7 @@ jobs:
           MSG=":warning: Weekly top-up wrote NO readiness marker for Monday, so am-start will launch nothing unless the top-up/validate is re-run (mode weekly-topup, gate off): $RUN_URL"
           curl -s -X POST -H 'Content-Type: application/json' -d "{\"text\": \"$MSG\"}" "$SLACK_WEBHOOK_URL" || true
       - name: Obit age tags (plan only unless OBIT_AGE_LIVE is "true")
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.mode != 'validate-only' }}
         continue-on-error: true
         timeout-minutes: 15
         env:
@@ -157,7 +164,7 @@ jobs:
           echo "python src/obit_age_tags.py $ARGS"
           python src/obit_age_tags.py $ARGS
       - name: Obituary deep prospecting (plan only unless OBIT_DP_LIVE is "true")
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.mode != 'validate-only' }}
         continue-on-error: true
         timeout-minutes: 30
         env:
