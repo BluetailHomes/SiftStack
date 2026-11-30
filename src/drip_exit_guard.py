@@ -178,6 +178,7 @@ class _Cache:
         self.path = Path(path) if path else None
         self.d: dict = {"nodrip": {}, "phone_ok": {}}
         self.hits = 0
+        self._puts = 0
         if self.path and self.path.exists():
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
@@ -203,6 +204,11 @@ class _Cache:
     def put(self, kind: str, r: dict) -> None:
         if self.path:
             self.d[kind][r["uuid"]] = {"sig": self._sig(r), "at": int(time.time())}
+            # Save every 25 new entries (2026-11-30): a run the step timeout kills used to lose its
+            # whole cache, so every run started cold and the guard timed out forever.
+            self._puts += 1
+            if self._puts % 25 == 0:
+                self.save()
 
     def drop(self, uuid: str) -> None:
         for v in self.d.values():
@@ -262,9 +268,18 @@ def run(key: str, tags: list[str], dry_run: bool, state_path: str | None = None)
         cache.save()
 
 
+# Time budget (2026-11-30): the workflow step is killed at 7 minutes. Past GATHER_BUDGET the guard
+# stops reading more phone/primary checks; past BUDGET it stops checking drips; both save the cache
+# and exit cleanly, and the next run (5 minutes later) picks up the unchecked records because the
+# checked ones are now cached. A drip sends at most one text a day, so a 5-minute deferral is safe.
+BUDGET = int(os.environ.get("DRIP_GUARD_BUDGET_S", "330"))
+GATHER_BUDGET = int(BUDGET * 0.6)
+
+
 def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
+    t0 = time.time()
     stats = {"candidates": 0, "with_running_drip": 0, "removed": 0, "failed": 0, "unread": 0,
-             "swapped": 0, "restarts": 0, "cached": 0}
+             "swapped": 0, "restarts": 0, "cached": 0, "deferred": 0}
     tuuids = tag_uuids(key, tags)
     if not tuuids:
         LOG.error("No guard tags resolved; nothing to do.")
@@ -300,6 +315,9 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
                 if "any_phone_status" in extra:
                     if cache.fresh("nodrip", r) or cache.fresh("phone_ok", r):
                         continue
+                    if time.time() - t0 > GATHER_BUDGET:
+                        stats["deferred"] += 1
+                        continue
                     why = phone_stop_reason(key, r["uuid"])
                     if not why:
                         cache.put("phone_ok", r)
@@ -333,6 +351,9 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
             continue
         if cache.fresh("nodrip", r) or cache.fresh("phone_ok", r):
             continue
+        if time.time() - t0 > GATHER_BUDGET:
+            stats["deferred"] += 1
+            continue
         try:
             det = _get(key, f"/api/internal/property/{r['uuid']}/")
             problem = drip_swap.primary_problem(det)
@@ -348,9 +369,14 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
     stats["candidates"] = len(rows)
     LOG.info("%d candidates after adding DNC/opt-out and wrong-primary-phone records", len(rows))
 
+    # Opt-out / wrong-primary records first: they are the most urgent if the budget runs out.
+    rows.sort(key=lambda r: 0 if r.get("_reason") else 1)
     for r in rows:
         pu = r["uuid"]
         if cache.fresh("nodrip", r):
+            continue
+        if time.time() - t0 > BUDGET:
+            stats["deferred"] += 1
             continue
         try:
             drips = running_drips(key, pu)
@@ -380,6 +406,8 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
                 stats["failed"] += 1
                 LOG.error("Failed to remove %s (%s)", pu, label)
     stats["cached"] = cache.hits
+    if stats["deferred"]:
+        LOG.warning("time budget (%ss) reached: %d checks deferred to the next run", BUDGET, stats["deferred"])
     return stats
 
 
