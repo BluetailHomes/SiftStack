@@ -394,6 +394,33 @@ def hold_cohort(det: dict) -> str | None:
     return None
 
 
+# Words that show up in DataSift first_name but are not a person's first name. A text must never
+# open "Hey Estate," / "Hey Unknown,". (Blank-name fallback, CEO 2026-12-01: never invent a name.)
+NOT_A_FIRST_NAME = {"estate", "of", "the", "trust", "trustee", "unknown", "owner", "current", "resident",
+                    "occupant", "heirs", "heir", "deceased", "etal", "et", "al", "llc", "inc", "co", "na", "none",
+                    "mr", "mrs", "ms", "dr"}
+
+
+def greeting_name(owner: dict | None) -> str | None:
+    """The first name to put after "Hey ", or None. Uses ONLY DataSift's owner.first_name: never takes a
+    token from last_name/company (order is ambiguous) and never guesses. Rejects initials, junk words
+    and anything with digits; first token only, Title-cased per hyphen/apostrophe part."""
+    raw = ((owner or {}).get("first_name") or "").strip()
+    tok = raw.split()[0].strip(".,;:()\"") if raw else ""
+    if len(tok.replace("-", "").replace("'", "")) < 2 or not tok.replace("-", "").replace("'", "").isalpha():
+        return None
+    if tok.lower().replace("'", "") in NOT_A_FIRST_NAME:
+        return None
+    return "-".join("'".join(p[:1].upper() + p[1:].lower() for p in part.split("'")) for part in tok.split("-"))
+
+
+def nameless(msg: str) -> str:
+    """Drop an empty greeting slot: "Hey , it's Britney" -> "Hey, it's Britney" (pm-texts has done this
+    since October). Only the code-sent texts can use it; DataSift drips render {{owner.first_name}}
+    themselves, so nameless records stay out of native drips until Kaycie approves nameless copy."""
+    return msg.replace("Hey , ", "Hey, ").replace("Hi , ", "Hi, ")
+
+
 def review_tags_problem(api) -> str | None:
     """None when both P1 review tags exist under their expected titles, else why not. Callers that
     enroll fail closed on a problem: a renamed or deleted tag would otherwise match nothing."""
@@ -529,8 +556,8 @@ def plan_pm_texts(models: list[dict], day: str, caller: str, already_sent: set[s
             seen_numbers.add(n)
             # Day N = the record's attempt number: Call Attempts after today's bump, or +1 if not bumped yet.
             day_no = max(1, min(5, m["attempts"] if m["attempt_bumps"] else m["attempts"] + 1))
-            first = m["owner_first"].split()[0].title() if m["owner_first"] else ""
-            msg = TEMPLATES[day_no].format(first=first, street=m["street"]).replace("Hey , ", "Hey, ")
+            first = greeting_name({"first_name": m["owner_first"]}) or ""
+            msg = nameless(TEMPLATES[day_no].format(first=first, street=m["street"]))
             entry = {"uuid": m["uuid"], "street": m["street"], "owner_first": first, "to": n, "tier": tier(m, n),
                      "vm_time": c["ct"].strftime("%H:%M"), "vm_seconds": c["dur"], "day": day_no, "message": msg}
             if why:
@@ -1069,8 +1096,8 @@ def am_start_gate(det: dict, stop: dict, drips: list[dict] | None, batch_tag: st
         return f"missing tag {batch_tag!r}"
     if det.get("assigned_to") != CALLER_USER_UUID:
         return "not assigned to the caller"
-    if not (owner.get("first_name") or "").strip():
-        return "owner has no first name (text would read 'Hey ,')"
+    if not greeting_name(owner):
+        return "owner has no usable first name (drip would read 'Hey ,' or 'Hey Estate,')"
     if len(lines) != 1:
         return f"needs exactly one SMS Line tag (has {len(lines)})"
     if not primary or primary not in phones:
@@ -1364,7 +1391,7 @@ def plan_extra_texts(api: Sift, prior_line_counts: Counter | None = None, ledger
     for u, det, evs in rows:
         owner = det.get("owner") or {}
         street = (det.get("address") or {}).get("street") or ""
-        first = (owner.get("first_name") or "").strip()
+        first = greeting_name(owner) or ""
         lines = [t for t in (det.get("tags") or []) if t in SMS_LINE_TAGS]
         base = {"uuid": u, "street": street, "owner_first": first, "line": lines[0] if len(lines) == 1 else None}
         why = None

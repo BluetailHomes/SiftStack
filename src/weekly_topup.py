@@ -53,7 +53,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pm_text_sender import (  # noqa: E402
     CALLER_EMAIL, CALLER_USER_UUID, DEEP_PROSPECTING_TAG, DP_REVIEW_TAG, POST_SEQ_HOLD_TAG, PRESET_01_TITLE, STATE_DIR, STOP_REVIEW_TAG, Sift, _all_phones,
     _best_primary, _env, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_histories, drip_rows, enroll_block, is_hold_tag, line_capacity, load_day,
-    DRIP_SENDS, drip_line, to_ct,
+    DRIP_SENDS, drip_line, greeting_name, to_ct,
     record_stop, review_tags_problem,
 )
 import top_leads_score  # noqa: E402
@@ -422,7 +422,7 @@ def skip_reason(d: dict) -> str | None:
         return "batch/line tag"
     if o.get("type") != "person":
         return "not person"
-    if not (o.get("first_name") or "").strip():
+    if not greeting_name(o):
         return "no first name"
     if o.get("dnc") or o.get("opt_out"):
         return "dnc/opt_out"

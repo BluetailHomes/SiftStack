@@ -157,7 +157,7 @@ def test_readback_mismatch_is_a_failure(tmp_path):
 
 
 def test_caps_limit_paid_calls(tmp_path):
-    dets = [_det(f"p{i}", first=f"F{i}") for i in range(5)] + \
+    dets = [_det(f"p{i}", first=n) for i, n in enumerate(("ANN", "BOB", "CAL", "DEE", "EVE"))] + \
            [_det("s", [_phone(f"81655501{i:02d}") for i in range(10)])]
     api = FakeApi(dets)
     sent, scored = [], []
