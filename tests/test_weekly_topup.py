@@ -1,5 +1,6 @@
 """Tests for weekly_topup.report(): the Batch-tag-exists warning shows in dry runs too."""
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -92,3 +93,128 @@ def test_obituary_blocked_until_dp_cleared():
     assert skip_reason(_rec(["Obit 6mo+", "DP Researched", "Deep Prospecting"]))            # heir case
     assert skip_reason(_rec(["Obit 6mo+", "Probate", "DP Researched"])) == deep             # probate still waits
     assert skip_reason(_rec(["Obituary P1", "Obit 6mo+", "DP Researched"])) != deep         # cleared
+
+
+# --- SMS line routing and same-batch capacity (2026-11-30) -------------------------------------
+
+STL_CO = "St. Louis County - Notice of Default - 6.0 doors per deal"
+STL_CITY = "St. Louis City - Out-of-State + Other Lien - 7.0 doors per deal"
+GREENE = "Greene - High Equity + Vacant - 10.8 doors per deal"
+JACKSON = "Jackson - Free & Clear + Vacant - 18.9 doors per deal"
+
+
+def _recs(rung, n, start=0):
+    return [{"uuid": f"{rung[:6]}-{i}", "rung": rung} for i in range(start, start + n)]
+
+
+class _FakeApi:
+    """Tags by title, and properties that carry tags: enough for line_load() and apply()'s pre-write checks."""
+
+    def __init__(self, props):  # props: {uuid: [tag titles]}
+        self.props = props
+        titles = sorted({t for ts in props.values() for t in ts})
+        self.tags = {t: f"tag-{i}" for i, t in enumerate(titles)}
+        self.writes = []
+
+    def call(self, path, method="GET", body=None, **kw):
+        if path.startswith("/api/internal/tag/"):
+            return {"results": [{"title": t, "uuid": u} for t, u in self.tags.items()]}
+        if method != "GET":
+            self.writes.append((path, method))
+            return {}
+        u = path.rstrip("/").rsplit("/", 1)[-1]
+        return {"uuid": u, "tags": [{"title": t} for t in self.props[u]]}
+
+    def search(self, must):
+        want = {t for t, u in self.tags.items() if u in must.get("any_tags", [])}
+        return [{"uuid": u} for u, ts in self.props.items() if want & set(ts)]
+
+
+def test_line_cap_matches_am_start_capacity():
+    from pm_text_sender import line_capacity
+    from weekly_topup import LINE_CAP
+    assert LINE_CAP == line_capacity(0, 0, 0) == 9
+
+
+def test_st_louis_county_and_city_route_to_stl_lines_only():
+    from weekly_topup import LINES, STL_LINES, assign_lines
+    recs = _recs(STL_CO, 20) + _recs(STL_CITY, 10) + _recs(GREENE, 15) + _recs(JACKSON, 15) + \
+        [{"uuid": "obit-1", "rung": "Obituary P1 - DP cleared"}]
+    assert assign_lines(recs) == []
+    for r in recs:
+        if r["rung"].startswith(("St. Louis County", "St. Louis City")):
+            assert r["line"] in STL_LINES, r
+        else:
+            assert r["line"] in LINES, r
+
+
+def test_lines_balance_within_each_family():
+    from weekly_topup import assign_lines
+    recs = _recs(STL_CO, 30) + _recs(JACKSON, 22)
+    assign_lines(recs)
+    stl = Counter(r["line"] for r in recs if r["rung"] == STL_CO)
+    kc = Counter(r["line"] for r in recs if r["rung"] == JACKSON)
+    assert set(stl.values()) == {5} and len(stl) == 6
+    assert set(kc.values()) == {2} and len(kc) == 11
+
+
+def test_family_full_holds_records_instead_of_overloading():
+    from weekly_topup import LINE_CAP, STL_LINES, assign_lines
+    recs = _recs(STL_CO, 6 * LINE_CAP + 5)
+    held = assign_lines(recs)
+    assert len(held) == 5
+    per = Counter(r["line"] for r in recs if "line" in r)
+    assert max(per.values()) == LINE_CAP and set(per) == set(STL_LINES)
+
+
+def test_existing_load_counts_against_the_cap():
+    from weekly_topup import LINE_CAP, assign_lines
+    load = Counter({f"STL{i}": LINE_CAP - 2 for i in range(1, 7)})   # 12 already on each STL line
+    recs = _recs(STL_CO, 20)
+    held = assign_lines(recs, load)
+    assert len(held) == 20 - 12
+    per = Counter(r["line"] for r in recs if "line" in r) + load
+    assert max(per.values()) == LINE_CAP
+
+
+def test_line_load_counts_same_batch_and_drip_restarts_but_not_this_plan():
+    from weekly_topup import line_load
+    api = _FakeApi({
+        "a": ["Batch 2026-12-07", "SMS Line STL1"],
+        "b": ["Batch 2026-12-07", "SMS Line STL1"],
+        "c": ["Batch 2026-12-07", "SMS Line C"],
+        "r": ["Drip Restart", "SMS Line STL1"],
+        "x": ["Batch 2026-11-30", "SMS Line STL1"],     # last week's batch: not this Monday's load
+    })
+    load, src = line_load(api, "Batch 2026-12-07", exclude={"b"})
+    assert load == Counter({"STL1": 2, "C": 1})
+    assert src == {"this batch, already written": 2, "Drip Restart": 1}
+
+
+def test_apply_refuses_a_line_outside_the_market_family():
+    import pytest
+    from weekly_topup import apply
+    api = _FakeApi({})
+    p = {"eligible": [{"uuid": "u1", "rung": STL_CO, "line": "A"}], "mail_only": []}
+    with pytest.raises(RuntimeError, match="outside their market's family"):
+        apply(api, p, "2026-12-07")
+    assert api.writes == []
+
+
+def test_apply_counts_records_already_on_the_line():
+    import pytest
+    from weekly_topup import LINE_CAP, apply
+    # A partial earlier write left 10 on STL1; this plan adds 5 more there = 15 > 14.
+    api = _FakeApi({f"old{i}": ["Batch 2026-12-07", "SMS Line STL1"] for i in range(10)})
+    p = {"eligible": [{"uuid": f"n{i}", "rung": STL_CO, "line": "STL1"} for i in range(5)], "mail_only": []}
+    assert 10 + 5 > LINE_CAP
+    with pytest.raises(RuntimeError, match="exceeds"):
+        apply(api, p, "2026-12-07", force=True)
+    assert api.writes == []
+
+
+def test_pinned_csv_accepts_stl_lines(tmp_path):
+    from weekly_topup import load_pinned
+    f = tmp_path / "b.csv"
+    f.write_text("property_uuid,line\nu1,stl3\nu2,K\n", encoding="utf-8")
+    assert load_pinned(str(f)) == {"u1": "STL3", "u2": "K"}

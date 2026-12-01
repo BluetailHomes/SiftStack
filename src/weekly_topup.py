@@ -52,7 +52,7 @@ from collections import Counter, defaultdict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pm_text_sender import (  # noqa: E402
     CALLER_EMAIL, CALLER_USER_UUID, DEEP_PROSPECTING_TAG, DP_REVIEW_TAG, POST_SEQ_HOLD_TAG, PRESET_01_TITLE, STATE_DIR, STOP_REVIEW_TAG, Sift, _all_phones,
-    _best_primary, _env, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_rows, enroll_block, load_day,
+    _best_primary, _env, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_rows, enroll_block, line_capacity, load_day,
     record_stop, review_tags_problem,
 )
 import top_leads_score  # noqa: E402
@@ -123,9 +123,18 @@ def short_rung(title: str) -> str:
 
 
 RUNGS = sorted(_RUNGS, key=doors_per_deal)
-DEFAULT_TARGET = 150                 # 14 per line on Lines A-K (approved 2026-11-06; was 45 from 2026-10-27)
-LINES = tuple("ABCDEFGHIJK")       # even round-robin (F-K added 2026-11-06; D/E ran a light 8-each first week on 10/26)
-LINE_CAP = 14                        # new records per SMS line per Monday = am-start's line_capacity() at 30 texts/line
+DEFAULT_TARGET = 150                 # ceiling, not a promise: per-line capacity (9 at MAX_PER_LINE 20) binds first (approved 2026-11-06; was 45 from 2026-10-27)
+LINES = tuple("ABCDEFGHIJK")       # KC 816 lines (F-K added 2026-11-06); Jackson, Greene and obituary records
+STL_LINES = tuple(f"STL{i}" for i in range(1, 7))   # St. Louis 314 lines, live 2026-11-30 (PR #8)
+ALL_LINES = LINES + STL_LINES
+# St. Louis County and City text from the 314 lines only. Greene stays on the KC lines until its own
+# local numbers are registered and set up as SMS Line tags (Kaycie 2026-11-29).
+STL_RUNG_PREFIXES = ("St. Louis County - ", "St. Louis City - ")
+# New records per SMS line per Monday: exactly what am-start's line_capacity() allows on a fresh line
+# (9 at MAX_PER_LINE 20), so a cap change in pm_text_sender moves this too. Load already on a line
+# (this Batch tag from an earlier write, scheduled Drip Restarts) counts against it.
+LINE_CAP = line_capacity(0, 0, 0)
+RESTART_TAG = "Drip Restart"         # drip_swap.RESTART_TAG: Monday restarts that text from the same lines
 MAIL_ONLY_TAG = "Mail Only"
 # Ty, Oct 13 workshop [01:49:57]: every probate/obituary record goes to deep prospecting, never
 # straight to calling (5% contact on the decedent's numbers vs 60-70% once heirs are found).
@@ -162,8 +171,49 @@ def next_monday(today: dt.date) -> dt.date:
     return today + dt.timedelta(days=(7 - today.weekday()) % 7 or 7) if today.weekday() else today
 
 
-def line_plan(n: int) -> list[str]:
-    return [LINES[i % len(LINES)] for i in range(n)]
+def line_family(rung: str) -> tuple[str, ...]:
+    """The SMS lines a record from this rung may text from."""
+    return STL_LINES if rung.startswith(STL_RUNG_PREFIXES) else LINES
+
+
+def assign_lines(recs: list[dict], load: Counter | None = None, cap: int | None = None) -> list[dict]:
+    """Put each record (in order) on the least-loaded line of its market's family. `load` is what each
+    line already carries this Monday; a record whose whole family is at `cap` is returned (held), never
+    put over the cap. Sets rec["line"] on the rest."""
+    cap = LINE_CAP if cap is None else cap
+    load = Counter(load or {})
+    held = []
+    for rec in recs:
+        fam = line_family(rec["rung"])
+        ln = min(fam, key=lambda x: (load[x], fam.index(x)))
+        if load[ln] >= cap:
+            held.append(rec)
+            continue
+        rec["line"] = ln
+        load[ln] += 1
+    return held
+
+
+def line_load(api: Sift, batch_title: str, exclude: set[str] = frozenset()) -> tuple[Counter, dict]:
+    """Records already on each line for this Monday that this plan doesn't account for: the Batch tag
+    from an earlier write (a --force rerun or a partial write) and records tagged Drip Restart. Returns
+    (load by line letter, counts by source)."""
+    by_title = tag_uuids(api)
+    load, src = Counter(), Counter()
+    for label, title in (("this batch, already written", batch_title), ("Drip Restart", RESTART_TAG)):
+        uuid = by_title.get(title)
+        if not uuid:
+            continue
+        for row in api.search({"any_tags": [uuid]}):
+            if row["uuid"] in exclude:
+                continue
+            d = api.call(f"/api/internal/property/{row['uuid']}/")
+            tags = [t if isinstance(t, str) else (t or {}).get("title") for t in (d.get("tags") or [])]
+            for t in tags:
+                if t and t.startswith("SMS Line ") and t[len("SMS Line "):] in ALL_LINES:
+                    load[t[len("SMS Line "):]] += 1
+                    src[label] += 1
+    return load, dict(src)
 
 
 def _d10(n) -> str:
@@ -377,12 +427,13 @@ def load_pinned(path: str) -> dict:
     with open(path, newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     pinned = {r["property_uuid"].strip(): r["line"].strip().upper() for r in rows if (r.get("property_uuid") or "").strip()}
-    if len(pinned) != len(rows) or any(ln not in LINES for ln in pinned.values()):
-        sys.exit(f"{path}: every row needs a unique property_uuid and a line in {LINES}")
+    if len(pinned) != len(rows) or any(ln not in ALL_LINES for ln in pinned.values()):
+        sys.exit(f"{path}: every row needs a unique property_uuid and a line in {ALL_LINES}")
     return pinned
 
 
-def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | None = None) -> dict:
+def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | None = None,
+         batch_date: str | None = None) -> dict:
     """With `pinned` ({uuid: line}), take exactly those records on those lines, in that order: each
     still goes through every check, and one that fails or isn't in a P1 rung just drops out."""
     p01, p02 = load_presets(api)
@@ -461,7 +512,6 @@ def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | N
         scored.append((-s["score"], pos, i, u, r, d, s))
     scored.sort(key=lambda t: t[:3])
 
-    took_by_rung = Counter()
     for _neg, _pos, _i, u, r, d, s in scored:
         if len(eligible) >= target:
             break
@@ -490,28 +540,37 @@ def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | N
             skipped["owner or number already in batch"] += 1
         elif rec["best_phone"]:
             eligible.append(rec)
-            took_by_rung[r["uuid"]] += 1
         elif (ps := phone_state(d)) == "confirmed":
             mail_only.append(rec)
         else:
             rec["phone_state"] = ps
             enrich_pending.append(rec)
-    # A rung not yet in presets 01/02 is added once it supplies a record.
-    added = [r for r in rungs if not r["used"] and took_by_rung[r["uuid"]]]
 
+    # Lines: each record goes to its market's family, counting what the lines already carry this
+    # Monday; a record that would push a line over LINE_CAP is held for next week, not overloaded.
+    load, load_src = (line_load(api, f"Batch {batch_date}", exclude={r["uuid"] for r in eligible})
+                      if batch_date else (Counter(), {}))
+    line_full = []
     if pinned is None:
-        for rec, ln in zip(eligible, line_plan(len(eligible))):
-            rec["line"] = ln
+        line_full = assign_lines(eligible, load)
     else:
         order = list(pinned)
         eligible.sort(key=lambda rec: order.index(rec["uuid"]))
         for rec in eligible:
             rec["line"] = pinned[rec["uuid"]]
+        if wrong := [r for r in eligible if r["line"] not in line_family(r["rung"])]:
+            skipped["pinned line not in the market's line family"] = len(wrong)
+            eligible = [r for r in eligible if r not in wrong]
         if missing_pinned := [u for u in pinned if u not in seen]:
             skipped["pinned record not in a P1 rung search"] = len(missing_pinned)
         if mail_only or enrich_pending:  # a pinned record that lost its phone is held, not moved to Mail Only
             skipped["pinned record has no usable phone"] = len(mail_only) + len(enrich_pending)
             mail_only, enrich_pending = [], []
+    if line_full:
+        skipped["line full (held for next week)"] = len(line_full)
+        eligible = [r for r in eligible if r not in line_full]
+    # A rung not yet in presets 01/02 is added once it supplies a record that is actually going out.
+    added = [r for r in rungs if not r["used"] and any(e["rung"] == r["name"] for e in eligible)]
     for rec in eligible:
         cur = rec["current_primary"]
         cur = cur.get("number") if isinstance(cur, dict) else cur
@@ -522,7 +581,8 @@ def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | N
             "rungs_added_uuids": [r["uuid"] for r in added],
             "rungs_missing": missing, "pool_by_rung": pool_by_rung, "eligible": eligible,
             "mail_only": mail_only, "enrich_pending": enrich_pending, "skipped": dict(skipped), "pinned": pinned is not None,
-            "index_unreadable": idx.unreadable}
+            "index_unreadable": idx.unreadable, "line_load": dict(load), "line_load_sources": load_src,
+            "line_cap": LINE_CAP}
 
 
 def report(p: dict, batch_date: str, target: int, live: bool = False, batch_exists: bool = False,
@@ -554,7 +614,12 @@ def report(p: dict, batch_date: str, target: int, live: bool = False, batch_exis
     if scores := [r["score"] for r in el if r.get("score") is not None]:
         lines.append(f"  Order: highest Top Leads score first; batch scores {max(scores)} down to {min(scores)} "
                      f"(avg {sum(scores) / len(scores):.1f})")
-    lines.append("  Lines: " + ", ".join(f"{k} {v}" for k, v in sorted(Counter(r["line"] for r in el).items())))
+    per_line = Counter(r["line"] for r in el)
+    pre = Counter(p.get("line_load") or {})
+    lines.append(f"  Lines (new + already on the line, cap {p.get('line_cap', LINE_CAP)}): " + ", ".join(
+        f"{k} {per_line[k]}" + (f"+{pre[k]}" if pre[k] else "") for k in ALL_LINES if per_line[k] or pre[k]))
+    if src := p.get("line_load_sources"):
+        lines.append("  Already on the lines: " + ", ".join(f"{k} {v}" for k, v in sorted(src.items())))
     lines.append(f"  Primary phone changes: {sum(r['primary_change'] for r in el)}")
     if p["skipped"]:
         lines.append("  Skipped: " + ", ".join(f"{k} {v}" for k, v in sorted(p["skipped"].items())))
@@ -621,9 +686,14 @@ def apply(api: Sift, p: dict, batch_date: str, force: bool = False) -> str:
     """Write the plan to DataSift. Returns a summary line block for Slack."""
     batch_title = f"Batch {batch_date}"
     el, mail = p["eligible"], p["mail_only"]
-    per_line = Counter(r["line"] for r in el)
+    if wrong := [r["uuid"][:8] for r in el if r["line"] not in line_family(r["rung"])]:
+        raise RuntimeError(f"{len(wrong)} records are on a line outside their market's family: {wrong[:8]}")
+    # Re-read what the lines already carry (the plan may be minutes old) and count it with this batch.
+    pre, _src = line_load(api, batch_title, exclude={r["uuid"] for r in el})
+    per_line = Counter(r["line"] for r in el) + pre
     if max(per_line.values(), default=0) > LINE_CAP:
-        raise RuntimeError(f"Line load {dict(per_line)} exceeds {LINE_CAP}/line; add a line or lower --target")
+        raise RuntimeError(f"Line load {dict(per_line)} (incl. {dict(pre)} already on the lines) exceeds "
+                           f"{LINE_CAP}/line; add a line or lower --target")
     if p.get("index_unreadable"):
         raise RuntimeError(f"{p['index_unreadable']} records behind the owner-level check were unreadable")
     if batch_title in tag_uuids(api) and not force:
@@ -647,7 +717,7 @@ def apply(api: Sift, p: dict, batch_date: str, force: bool = False) -> str:
                                            "new": rec["best_phone"]})
             except Exception as e:  # keep going; the read-back reports the record
                 log["errors"].append({"uuid": rec["uuid"], "step": "assign/primary", "error": str(e)})
-        for ln in LINES:
+        for ln in ALL_LINES:
             uu = [r["uuid"] for r in el if r["line"] == ln]
             if uu:
                 log["tagged"][ln] = add_tags(api, uu, [batch_title, f"SMS Line {ln}"])
@@ -834,7 +904,8 @@ def main() -> int:
         idx.save(index_path(batch_date))
     except OSError as e:
         print(f"Could not save the owner-level index ({e}); validate will rebuild it.")
-    p = plan(api, args.target, pinned=load_pinned(args.uuids_file) if args.uuids_file else None, idx=idx)
+    p = plan(api, args.target, pinned=load_pinned(args.uuids_file) if args.uuids_file else None, idx=idx,
+             batch_date=batch_date)
     p["no_mail_only"] = bool(getattr(args, "no_mail_only", False))
     exists = f"Batch {batch_date}" in tag_uuids(api)
     text = report(p, batch_date, args.target, live=live, batch_exists=exists,

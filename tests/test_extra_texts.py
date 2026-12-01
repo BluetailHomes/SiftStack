@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import pm_text_sender as pts  # noqa: E402
+CAP = pts.MAX_PER_LINE  # per-line daily cap (20, provisional since 2026-11-30)
 
 TODAY = dt.date(2026, 10, 22)
 LINE_A = pts.SMS_LINE_NUMBERS["SMS Line A"]
@@ -173,23 +174,23 @@ def test_follow_up_from_logs():
 
 
 def test_line_cap_counts_texts_already_sent_today():
-    # 29 texts already went out from Line A today on another record; only one more fits.
+    # cap-1 texts already went out from Line A today on another record; only one more fits.
     sent = [{
         "event_type": "owner.sms.sent",
         "timestamp": "2026-10-22 15:00:00",
         "payload": {"sms": {"origin_number": LINE_A, "destination_number": f"81655590{i:02d}"}},
-    } for i in range(29)]
+    } for i in range(CAP - 1)]
     dets = {"busy": _det([], assigned_to="someone-else"),
             "p1": _det([_phone("8165550003"), _phone("8165550004")])}
     planned, skipped, prior = _plan(_api(dets, {"busy": sent}))
-    assert prior["SMS Line A"] == 29
+    assert prior["SMS Line A"] == CAP - 1
     assert [p["number"] for p in planned] == ["8165550003"]
-    assert skipped[-1]["why"] == "SMS Line A hit 30 today"
+    assert skipped[-1]["why"] == f"SMS Line A hit {CAP} today"
 
 
 def test_line_cap_uses_prior_line_counts_when_higher():
     planned, skipped, prior = _plan(_api({"p1": _det([_phone(EXTRA)])}),
-                                    prior_line_counts=Counter({"SMS Line A": 30}))
-    assert prior["SMS Line A"] == 30
+                                    prior_line_counts=Counter({"SMS Line A": CAP}))
+    assert prior["SMS Line A"] == CAP
     assert planned == []
-    assert skipped[0]["why"] == "SMS Line A hit 30 today"
+    assert skipped[0]["why"] == f"SMS Line A hit {CAP} today"

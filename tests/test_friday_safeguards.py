@@ -136,14 +136,21 @@ def test_record_stop_unreadable_logs_holds():
 # ------------------------------------------------------------ capacity
 
 def test_line_capacity_monday_room():
-    assert pts.line_capacity(0, 0, 0) == 14       # (30-0-0-2)//2, under the 30 ceiling
+    assert pts.line_capacity(0, 0, 0) == (pts.MAX_PER_LINE - 2) // 2   # 9 at the 20/day cap
 
 
 def test_line_capacity_counts_sent_running_and_started():
-    assert pts.line_capacity(0, 6, 0) == 11       # (30-6-0-2)//2
-    assert pts.line_capacity(0, 0, 5) == 9        # (30-0-10-2)//2
-    assert pts.line_capacity(25, 0, 0) == 5       # ceiling 30 minus 25 already started
-    assert pts.line_capacity(0, 29, 3) == 0       # never negative
+    cap = pts.MAX_PER_LINE
+    assert pts.line_capacity(0, 6, 0) == (cap - 6 - 2) // 2
+    assert pts.line_capacity(0, 0, 5) == max(0, (cap - 10 - 2) // 2)
+    assert pts.line_capacity(pts.MAX_NEW_PER_LINE - 2, 0, 0) == min(2, (cap - 2) // 2)  # started-today ceiling
+    assert pts.line_capacity(0, cap - 1, 3) == 0  # never negative
+
+
+def test_provisional_cap_is_20():
+    # Kaycie 2026-11-30: 20 texts per line per day, provisional internal guardrail.
+    assert pts.MAX_PER_LINE == 20
+    assert pts.line_capacity(0, 0, 0) == 9
 
 
 # ------------------------------------------------------------ am-start gate
@@ -455,8 +462,9 @@ def test_load_capacity_counts_running_drips_per_line():
             patch.object(pts, "count_sent_by_line", return_value=(Counter({pts.SMS_LINE_NUMBERS["SMS Line B"]: 4}), Counter())), \
             patch.object(pts, "drip_histories", return_value=rows):
         cap = pts.load_capacity(None, Counter())
-    assert cap["SMS Line B"] == {"sent": 4, "running": 3, "started": 0, "capacity": 9}   # (30-4-6-2)//2
-    assert cap["SMS Line A"]["capacity"] == 14
+    c = pts.MAX_PER_LINE
+    assert cap["SMS Line B"] == {"sent": 4, "running": 3, "started": 0, "capacity": (c - 4 - 6 - 2) // 2}
+    assert cap["SMS Line A"]["capacity"] == (c - 2) // 2
 
 
 # ------------------------------------------------------------ probate/obituary go to deep prospecting
@@ -604,3 +612,15 @@ def test_am_start_live_without_marker_restarts_held_when_swap_not_live(tmp_path)
             patch.object(drip_swap, "swap_live", return_value=False):
         assert pts.run_am_start(_args(ready_file=str(tmp_path / "missing.json"))) == 1
     assert api.writes == []
+
+
+def test_holding_cohort_tag_blocks_enrollment():
+    # Kaycie 2026-11-30: the STL pilot HOLD cohort never enters a campaign, even if SiftMap auto-add
+    # later gives it the P1 tag and a rung list.
+    pilot = _det(tags=("Priority 1", "HOLD STL Pilot 2026-11"))
+    assert pts.outreach_block(pilot) is None
+    assert "holding cohort" in pts.enroll_block(pilot)
+    assert "holding cohort" in pts.enroll_block(_det(tags=("hold – stl pilot 2026-11",)))
+    # existing tags that merely contain "hold" are unaffected
+    assert pts.enroll_block(_det(tags=("Legacy Reopen - Litigator Hold",))) is None
+    assert "Post-Sequence" in pts.enroll_block(_det(tags=(HOLD,)))

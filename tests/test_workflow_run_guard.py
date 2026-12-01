@@ -145,10 +145,11 @@ def _model(n: int) -> dict:
 
 
 def test_pm_text_line_cap_counts_earlier_sends():
-    """Earlier today: line 0 sent 29, line 1 sent 30, line 2 sent 25. Ten more voicemails:
-    1 fits on line 0, none on line 1, 5 on line 2, the other 4 are overflow (reported, never sent)."""
+    """Earlier today: line 0 is one under the cap, line 1 at the cap, line 2 five under. Ten more
+    voicemails: 1 fits on line 0, none on line 1, 5 on line 2, the other 4 are overflow (reported, never sent)."""
     lines = pm_text_sender.PM_LINES
-    prior = Counter({lines[0]: 29, lines[1]: 30, lines[2]: 25})
+    c = pm_text_sender.MAX_PER_LINE
+    prior = Counter({lines[0]: c - 1, lines[1]: c, lines[2]: c - 5})
     to_send, skipped = pm_text_sender.plan_pm_texts([_model(i) for i in range(10)], DAY, "rahaf", set(), prior)
     assert not skipped and len(to_send) == 10
     used = Counter(e["line"] for e in to_send if not e["overflow"])

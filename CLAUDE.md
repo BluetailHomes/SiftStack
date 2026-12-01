@@ -118,5 +118,7 @@ Moved verbatim from this file on 2026-10-27. Read the relevant one before changi
 | `deep-prospecting-ty-sop.md` | Ty/Tyler's obituary + probate deep-prospecting SOP (Oct 13–29 workshop) vs our deep-prospecting-v5 tooling; gaps and open decisions |
 | `skill-library.md` | DataSift's 27-skill plugin library, `bluetail-*` skills, historical notes |
 | `two-lane-marketing-map.md` | PAPER DESIGN (2026-11-07): Lane A blitz + Lane B bulk SMS → power dialer → mail; proposed Bulk tags/presets, code touch points, open decisions |
+| `p1-supply-sync-2026-11-29.md` | SHARED STATUS (2026-11-29): more P1 for Rahaf across counties - decisions, St. Louis County code changes (uncommitted), dry runs, Call 1 asks, open conflicts |
 | `reach-expansion-plan.md` | READ-ONLY PLAN (2026-11-13): 6 ways to reach more P1 within Rahaf's capacity — primary rotate, VM drop, score-based lane split, Lane B bulk, mail; build order + decisions |
+| `multi-county-best-lists-plan.md` | PROPOSAL (2026-11-29): best P1 lists across counties with the ezREI JV; wave A STL County/City + Greene (~460 records, unworked), wave B Spartanburg/Jefferson KY; build list, keep/cut rules, decisions |
 | `../OK_KS_SCRAPER_FEASIBILITY.md`, `../sms_reply_rules.md` | Pre-existing docs |

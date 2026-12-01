@@ -68,7 +68,7 @@ CALLBACK_LINE = "8169553574"
 LEGACY_LINES = {"8167889386", "4057641708", "5055201714", "8169553401", "8169680577", "8167100239"}
 LEGACY_TEXT_CAP = 20
 LEGACY_TAG_PREFIX = "Legacy Recall"
-MAX_PER_LINE = 30           # raised from 20 on 2026-11-06 (Kaycie) for the 150-record week
+MAX_PER_LINE = 20           # provisional internal guardrail (Kaycie 2026-11-30); was 30 from 2026-11-06. Not a carrier/campaign limit
 MIN_VM_SECONDS = 20
 SHIFT = ("10:00", "18:00")   # Rahaf's shift, Central, no lunch (her request, from 2026-10-26)
 DIAL_FLOOR = 150             # daily dial floor (rahaf-kpi-scorecard production standards)
@@ -92,6 +92,7 @@ STOP_REVIEW_TAG = ("f06c1d11-3132-475a-bd60-6f276b0d7da3", "STOP – Review")   
 POST_SEQ_HOLD_TAG = ("11989878-10e7-49a9-a697-a5bbf28f324d", "P1 Hold – Post-Sequence")  # no new enrollment
 DEEP_PROSPECTING_TAG = ("b9a0a1a5-06fb-45ef-ab30-123ee12650b2", "Deep Prospecting")       # heir phones; no automated texts
 DP_REVIEW_TAG = (None, "DP Review")  # obituary_dp.py output awaiting Kaycie; created on first live run, matched by title
+HOLD_TAG_PREFIX = "hold "  # _tag_key-normalised title prefix of holding-cohort tags; see enroll_block
 # Owners who get no direct outreach from any automated path (owner uuid -> why).
 NO_DIRECT_OUTREACH = {
     "52f78fea-445b-4d1e-8a1f-27be5269b5ea": "Aram Damirjian: no direct outreach, realtor contact handled separately (Kaycie, 2026-10-27)",
@@ -372,8 +373,13 @@ def enroll_block(det: dict) -> str | None:
     """Why this record can't start a new campaign (top-up, am-start, extra numbers), or None."""
     if why := outreach_block(det):
         return why
-    if _tag_key(POST_SEQ_HOLD_TAG[1]) in {_tag_key(t) for t in det.get("tags") or []}:
+    keys = {_tag_key(t) for t in det.get("tags") or []}
+    if _tag_key(POST_SEQ_HOLD_TAG[1]) in keys:
         return f"tagged {POST_SEQ_HOLD_TAG[1]!r} (finished its sequence)"
+    # Holding cohorts (e.g. "HOLD STL Pilot 2026-11", Kaycie 2026-11-30) never start a campaign, even if
+    # SiftMap auto-add later gives them the P1 tag and a rung list. Any tag titled "HOLD ..." counts.
+    if held := sorted(k for k in keys if k.startswith(HOLD_TAG_PREFIX)):
+        return f"tagged {held[0]!r} (holding cohort, no campaigns until approved)"
     return None
 
 
