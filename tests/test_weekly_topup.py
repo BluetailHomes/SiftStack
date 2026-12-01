@@ -110,8 +110,9 @@ def _recs(rung, n, start=0):
 class _FakeApi:
     """Tags by title, and properties that carry tags: enough for line_load() and apply()'s pre-write checks."""
 
-    def __init__(self, props):  # props: {uuid: [tag titles]}
+    def __init__(self, props, histories=None):  # props: {uuid: [tag titles]}
         self.props = props
+        self.histories = histories or []
         titles = sorted({t for ts in props.values() for t in ts})
         self.tags = {t: f"tag-{i}" for i, t in enumerate(titles)}
         self.writes = []
@@ -119,6 +120,8 @@ class _FakeApi:
     def call(self, path, method="GET", body=None, **kw):
         if path.startswith("/api/internal/tag/"):
             return {"results": [{"title": t, "uuid": u} for t, u in self.tags.items()]}
+        if path.startswith("/api/internal/drip-campaign-history/"):
+            return {"results": self.histories, "next": None}
         if method != "GET":
             self.writes.append((path, method))
             return {}
@@ -189,6 +192,37 @@ def test_line_load_counts_same_batch_and_drip_restarts_but_not_this_plan():
     load, src = line_load(api, "Batch 2026-12-07", exclude={"b"})
     assert load == Counter({"STL1": 2, "C": 1})
     assert src == {"this batch, already written": 2, "Drip Restart": 1}
+
+
+def _hist(line, sent, next_run, status="running"):
+    log = [{"action": "send_sms", "status": "ok"}] * sent
+    return {"status": status, "details": {"log": log, "next_run_at": next_run,
+            "event_extra_info": {"source": {"title": f"P1 Niche - Morning Texts Line {line} (on Prospecting)"}}}}
+
+
+def test_line_load_counts_running_native_drips_that_reach_the_batch_week():
+    from weekly_topup import line_load
+    hist = [
+        _hist("STL2", 1, "2026-12-01T16:00:00Z"),    # 4 left Tue..Fri 12-04: done before Monday
+        _hist("STL3", 1, "2026-12-04T16:00:00Z"),    # restarted late: 4 left Fri..Mon 12-07 -> counts
+        _hist("C", 0, "2026-12-07T16:00:00Z"),       # starts Monday -> counts
+        _hist("D", 2, None),                         # running, unreadable schedule -> counts
+        _hist("E", 5, None),                         # all 5 sent -> no
+        _hist("F", 1, "2026-12-08T16:00:00Z", status="completed"),
+        {"status": "running", "details": {"event_extra_info": {"source": {"title": "Holiday Fri 11-27"}}}},
+    ]
+    load, src = line_load(_FakeApi({}, hist), "Batch 2026-12-07")
+    assert load == Counter({"STL3": 1, "C": 1, "D": 1})
+    assert src == {"running DataSift drip": 3}
+
+
+def test_running_native_drips_reduce_room_in_the_plan():
+    from weekly_topup import LINE_CAP, assign_lines, line_load
+    hist = [_hist("STL1", 0, "2026-12-07T16:00:00Z")] * LINE_CAP
+    load, _ = line_load(_FakeApi({}, hist), "Batch 2026-12-07")
+    recs = _recs(STL_CITY, 6 * LINE_CAP)
+    held = assign_lines(recs, load)
+    assert len(held) == LINE_CAP and all(r.get("line") != "STL1" for r in recs if "line" in r)
 
 
 def test_apply_refuses_a_line_outside_the_market_family():

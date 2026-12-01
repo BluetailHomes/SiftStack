@@ -52,7 +52,8 @@ from collections import Counter, defaultdict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pm_text_sender import (  # noqa: E402
     CALLER_EMAIL, CALLER_USER_UUID, DEEP_PROSPECTING_TAG, DP_REVIEW_TAG, POST_SEQ_HOLD_TAG, PRESET_01_TITLE, STATE_DIR, STOP_REVIEW_TAG, Sift, _all_phones,
-    _best_primary, _env, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_rows, enroll_block, line_capacity, load_day,
+    _best_primary, _env, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_histories, drip_rows, enroll_block, is_hold_tag, line_capacity, load_day,
+    DRIP_SENDS, drip_line, to_ct,
     record_stop, review_tags_problem,
 )
 import top_leads_score  # noqa: E402
@@ -150,6 +151,8 @@ TAG_CHUNK = 50
 BACKUP_DIR = STATE_DIR.parent / "account_backups"
 MIN_EQUITY = 30.0                    # known equity below this is suppressed; unknown equity is kept
 RECENT_SOLD_DAYS = 365               # a sale this recent means the owner on file may be stale
+# Holding-cohort tags (title "HOLD ...", any case) are matched by prefix in pm_text_sender.is_hold_tag
+# and block every enrolling job via enroll_block(); see HOLD_TAG_PREFIX there.
 SUPPRESS_TAGS = ("Do Not Market", "ZZ STOP GO", "Entity Owner", "Entity Classification Hold", "Sold", "recently sold", "Negative Equity")
 # Duplex/multi-unit is off the buy box (Kaycie 2026-11-10). DataSift's `units` can say 1 on a duplex
 # (6918 College, 2026-11-29), so structure_type is checked too.
@@ -194,12 +197,40 @@ def assign_lines(recs: list[dict], load: Counter | None = None, cap: int | None 
     return held
 
 
-def line_load(api: Sift, batch_title: str, exclude: set[str] = frozenset()) -> tuple[Counter, dict]:
+def drip_sends_into_week(h: dict, monday: dt.date) -> bool:
+    """True when a P1 morning-text drip history will still send a text on or after `monday`.
+    DataSift delays are calendar days, so the remaining texts go one a day from next_run_at.
+    A running drip whose schedule can't be read counts (conservative)."""
+    if h.get("status") != "running":
+        return False
+    d = h.get("details") or {}
+    sent = sum(1 for x in d.get("log") or [] if x.get("action") == "send_sms" and x.get("status") == "ok")
+    left = DRIP_SENDS - sent
+    if left <= 0:
+        return False
+    nxt = to_ct(d.get("next_run_at") or "")
+    if nxt is None:
+        return True
+    return nxt.date() + dt.timedelta(days=left - 1) >= monday
+
+
+def line_load(api: Sift, batch_title: str, exclude: set[str] = frozenset(),
+              histories: list[dict] | None = None) -> tuple[Counter, dict]:
     """Records already on each line for this Monday that this plan doesn't account for: the Batch tag
-    from an earlier write (a --force rerun or a partial write) and records tagged Drip Restart. Returns
-    (load by line letter, counts by source)."""
+    from an earlier write (a --force rerun or a partial write), records tagged Drip Restart, and
+    DataSift-native P1 morning-text drips that are still running and will still send in the batch
+    week (they send whatever our cap says, so the cap has to leave room for them). A Drip Restart
+    record whose new drip is already running can count twice; that errs toward fewer new records.
+    Returns (load by line letter, counts by source)."""
     by_title = tag_uuids(api)
     load, src = Counter(), Counter()
+    m = re.search(r"(\d{4}-\d{2}-\d{2})", batch_title)
+    monday = dt.date.fromisoformat(m.group(1)) if m else ct_now().date()
+    for h in (drip_histories(api) if histories is None else histories):
+        ln = drip_line(h)  # 'SMS Line C'
+        if ln and ln[len("SMS Line "):] in ALL_LINES and drip_sends_into_week(h, monday):
+            load[ln[len("SMS Line "):]] += 1
+            src["running DataSift drip"] += 1
     for label, title in (("this batch, already written", batch_title), ("Drip Restart", RESTART_TAG)):
         uuid = by_title.get(title)
         if not uuid:
@@ -463,6 +494,8 @@ def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | N
     # checks each detail again.
     never = base.setdefault("must_not", {}).setdefault("any_tags", [])
     never += [u for u, _ in (STOP_REVIEW_TAG, POST_SEQ_HOLD_TAG) if u not in never]
+    # Holding cohorts ("HOLD ..." tags) stay out of the search too; enroll_block() re-checks each detail.
+    never += [t["uuid"] for t in tags if is_hold_tag(t.get("title")) and t.get("uuid") and t["uuid"] not in never]
 
     # Cleared obituary records: last source, so a P1 rung wins a tie. Same base filters, but searched
     # on the obituary list + "DP Researched" instead of a rung list + Priority 1; skip_reason()

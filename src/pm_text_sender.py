@@ -280,7 +280,7 @@ def load_day(api: Sift, day: str, caller: str, stats: dict | None = None) -> lis
                 "uuid": u, "street": (det.get("address") or {}).get("street") or "", "status": det.get("status"),
                 "assigned_to": det.get("assigned_to"), "tags": det.get("tags") or [], "attempts": det.get("predictivecall_attempts") or 0,
                 "owner_first": (owner.get("first_name") or "").strip(), "owner_dnc": bool(owner.get("dnc")), "owner_opt_out": bool(owner.get("opt_out")),
-                "phones": phones, "stop": stop_policy(owner, phones, dnc_origins(evs)), "blocked": outreach_block(det),
+                "phones": phones, "stop": stop_policy(owner, phones, dnc_origins(evs)), "blocked": outreach_block(det) or hold_cohort(det),
                 "primary": _d10((owner.get("primary_phone") or {}).get("number") if isinstance(owner.get("primary_phone"), dict) else owner.get("primary_phone")),
                 "open_tasks": rec.get("tasks") if isinstance(rec.get("tasks"), int) else None,
                 "calls": sorted(calls.values(), key=lambda c: c["ct"]), "call_days": all_call_days,
@@ -376,9 +376,20 @@ def enroll_block(det: dict) -> str | None:
     keys = {_tag_key(t) for t in det.get("tags") or []}
     if _tag_key(POST_SEQ_HOLD_TAG[1]) in keys:
         return f"tagged {POST_SEQ_HOLD_TAG[1]!r} (finished its sequence)"
-    # Holding cohorts (e.g. "HOLD STL Pilot 2026-11", Kaycie 2026-11-30) never start a campaign, even if
-    # SiftMap auto-add later gives them the P1 tag and a rung list. Any tag titled "HOLD ..." counts.
-    if held := sorted(k for k in keys if k.startswith(HOLD_TAG_PREFIX)):
+    return hold_cohort(det)
+
+
+def is_hold_tag(title) -> bool:
+    """A holding-cohort tag: title starts with "HOLD " (any case). "P1 Hold – Post-Sequence" and
+    "Holiday ..." are NOT holding-cohort tags."""
+    return _tag_key(title).startswith(HOLD_TAG_PREFIX)
+
+
+def hold_cohort(det: dict) -> str | None:
+    """Holding cohorts (e.g. "HOLD STL Pilot 2026-11", Kaycie 2026-11-30) get no automated outreach of
+    any kind, even if SiftMap auto-add later gives them the P1 tag and a rung list. Removing the tag
+    only makes a record eligible again; nothing starts until a normal job picks it up."""
+    if held := sorted(_tag_key(t) for t in det.get("tags") or [] if is_hold_tag(t)):
         return f"tagged {held[0]!r} (holding cohort, no campaigns until approved)"
     return None
 
