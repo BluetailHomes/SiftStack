@@ -203,6 +203,23 @@ class Sift:
                 return out
 
 
+LOG_PAGE = 100  # DataSift rejects logs/?limit= above 100 since ~2026-11-30 (HTTP 400)
+
+
+def property_logs(api, uuid: str, max_rows: int = 250) -> list[dict]:
+    """A record's activity log, newest first, up to `max_rows` events, read 100 at a time.
+    Works with any client exposing .call(path). Raises RuntimeError like .call() does."""
+    out: list[dict] = []
+    while len(out) < max_rows:
+        r = api.call(f"/api/internal/property/{uuid}/logs/?limit={LOG_PAGE}&offset={len(out)}") or {}
+        rows = r.get("results") or r.get("data") or []
+        out.extend(rows)
+        count = r.get("count")
+        if len(rows) < LOG_PAGE or (isinstance(count, int) and len(out) >= count):
+            break
+    return out[:max_rows]
+
+
 # ----------------------------------------------------------------- model
 def _who(e: dict) -> str:
     a = e.get("author_extra_info") or {}
@@ -234,7 +251,7 @@ def load_day(api: Sift, day: str, caller: str, stats: dict | None = None) -> lis
     for rec in rows:
         u = rec.get("uuid")
         try:
-            evs = (api.call(f"/api/internal/property/{u}/logs/?limit=250&offset=0") or {}).get("results") or []
+            evs = property_logs(api, u)
         except RuntimeError:
             stats["skipped"] += 1
             continue
@@ -435,7 +452,7 @@ def record_stop(api: Sift, uuid: str, det: dict) -> dict:
     origins = {}
     if any((p.get("status") or "").upper() in DNC_MARKS for p in phones.values()):
         try:
-            evs = (api.call(f"/api/internal/property/{uuid}/logs/?limit=250&offset=0") or {}).get("results") or []
+            evs = property_logs(api, uuid)
             origins = dnc_origins(evs)
         except RuntimeError:
             origins = None
@@ -1332,7 +1349,7 @@ def plan_extra_texts(api: Sift, prior_line_counts: Counter | None = None, ledger
     for row in api.search({"any_property_status": ["prospecting"]}):
         u = row["uuid"]
         det = api.call(f"/api/internal/property/{u}/")
-        evs = (api.call(f"/api/internal/property/{u}/logs/?limit=250&offset=0") or {}).get("results") or []
+        evs = property_logs(api, u)
         for e in evs:
             if e.get("event_type") == "owner.sms.sent":
                 t = to_ct(e.get("timestamp", ""))
