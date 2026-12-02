@@ -74,5 +74,6 @@ tests/diag_output/
 # Cloudflare wrangler local state (dispatcher/)
 .wrangler/
 
-# Playwright session (live smrtPhone login cookies)
+# Session cookies and raw CRM message dumps (seller PII) - never commit
 smrtphone_state.json
+ds_msgs*.json

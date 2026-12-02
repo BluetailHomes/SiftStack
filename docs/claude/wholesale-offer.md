@@ -30,7 +30,8 @@ Make a folder per property (e.g. `output/deal_analysis/<address>/offer/`) with a
 - `verified: true` only when the address and the seller's identity are confirmed (owner of record / probate PR).
 - `seller_position`: `ask` is what the seller said and is never treated as a minimum. `verified_minimum` and `payoff` each need a `verified_minimum_source` / `payoff_source`. `cash_comp` counts only with `cash_comp_credible: true`.
 - `annual_rate`, `title_rate` and `buying_fixed` default to v3 values and are listed as provisional defaults until set from a real quote.
-- `fee_tier`: `first_three` (5K gross / 2.5K net, default) or `deal_four_plus` (10K / 5K).
+- `fee_tier`: `first_three` (5K gross, default) or `deal_four_plus` (10K gross). The offer price uses gross only.
+- `dispo` (2026-11-29): `jv_5050` (default; ezREI JV, net = gross x 50%, TC included) or `tc_only` (our own buyer, ezREI TC only; net = gross - `tc_fee`, default $2,000, sensitivity $1-3K). The packet shows both nets. `dispo` is not in the approval hash, so changing it does not void an approval.
 
 ## 2. Draft: internal packet + DRAFT letter
 

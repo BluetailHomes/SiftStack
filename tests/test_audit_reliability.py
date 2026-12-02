@@ -44,10 +44,15 @@ class FakeSift:
 
     def call(self, path, method="GET", body=None, override=None):
         u = path.split("/property/")[1].split("/")[0]
-        if path.endswith("/logs/?limit=250&offset=0"):
+        if "/logs/?" in path:
+            q = dict(kv.split("=") for kv in path.split("?")[1].split("&"))
+            lim, off = int(q["limit"]), int(q["offset"])
+            if lim > 100:  # DataSift's cap since ~2026-11-30
+                raise RuntimeError("HTTP 400 limit must be <= 100")
             if u in self.fail_logs:
                 raise RuntimeError("logs 500")
-            return {"results": [dict(e) for e in self.logs[u]]}
+            evs = self.logs[u]
+            return {"results": [dict(e) for e in evs[off:off + lim]], "count": len(evs)}
         if u in self.fail_detail:
             raise RuntimeError("detail 500")
         return self.details[u]
@@ -282,3 +287,14 @@ def test_workflow_audit_reliability_wiring():
     assert check["permissions"]["actions"] == "read"
     assert "audit-check --slack" in check["steps"][-1]["run"]
     assert "pm-texts" not in str(check) and "schedule" not in str(wf["jobs"]["pm-texts"].get("if", "")).replace("github.event_name == 'workflow_dispatch'", "")
+
+
+# ---- property_logs paging ----------------------------------------------------------------
+
+def test_property_logs_pages_past_the_100_cap():
+    evs = [{"i": i} for i in range(234)]
+    api = FakeSift({"r": evs}, {})
+    got = pts.property_logs(api, "r")
+    assert [e["i"] for e in got] == list(range(234))
+    assert len(pts.property_logs(api, "r", max_rows=150)) == 150
+    assert pts.property_logs(FakeSift({"e": []}, {}), "e") == []

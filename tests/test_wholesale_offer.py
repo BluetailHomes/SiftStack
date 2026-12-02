@@ -79,10 +79,28 @@ def case(**over):
 
 def test_default_tier_is_first_three_and_explicit():
     r = wo.underwrite(case())
-    assert r["fee_tier"] == {"key": "first_three", "label": "Deals 1-3", "gross": 5_000, "net": 2_500}
+    t = r["fee_tier"]
+    assert (t["key"], t["label"], t["gross"]) == ("first_three", "Deals 1-3", 5_000)
+    assert t["dispo"] == "jv_5050" and t["net"] == 2_500 and t["net_jv_5050"] == 2_500
     assert r["seller_ceiling"] == r["end_buyer_max"] - 5_000
     r4 = wo.underwrite(case(fee_tier="deal_four_plus"))
     assert r4["seller_ceiling"] == r4["end_buyer_max"] - 10_000
+
+
+def test_dispo_arrangement_changes_share_not_offer():
+    jv = wo.underwrite(case(fee_tier="deal_four_plus"))
+    tc = wo.underwrite(case(fee_tier="deal_four_plus", dispo="tc_only"))
+    assert jv["offer"] == tc["offer"] and jv["seller_ceiling"] == tc["seller_ceiling"]
+    assert jv["fee_tier"]["net"] == 5_000                       # 50/50 JV, TC included
+    assert tc["fee_tier"]["net"] == 8_000                       # 10K gross - 2K provisional TC
+    assert tc["fee_tier"]["net_tc_only_range"] == [7_000, 9_000]
+    assert wo.underwrite(case(dispo="tc_only", tc_fee=1_000))["fee_tier"]["net"] == 4_000
+
+
+def test_unknown_dispo_rejected():
+    import pytest
+    with pytest.raises(ValueError):
+        wo.underwrite(case(dispo="county"))
 
 
 def test_opening_is_90pct_of_ceiling_rounded_down():

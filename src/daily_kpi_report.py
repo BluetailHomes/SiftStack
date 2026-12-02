@@ -409,7 +409,10 @@ def _logs(api, path: str, stop_before: dt.date | None, max_pages: int):
                 continue
             yield e
         cur, nxt = r.get("next_cursor"), r.get("next")
-        if older or not rows or not (cur or nxt):
+        # Per-record logs carry no next link, only `count`: page by offset while more remain.
+        cnt, m = r.get("count"), re.search(r"offset=(\d+)", path)
+        more_by_count = isinstance(cnt, int) and m is not None and int(m.group(1)) + len(rows) < cnt
+        if older or not rows or not (cur or nxt or more_by_count):
             return
         if cur:
             path = path.split("&cursor=")[0] + "&cursor=" + urllib.parse.quote(str(cur))
@@ -442,7 +445,7 @@ def load_offers(api, since: dt.date, max_pages: int = 800) -> dict:
             t["failed"] = t["failed"] or (t["uuid"] is not None and t["uuid"] in failed)
         notes = []
         for prop in sorted({n["property"] for n in recent if n["property"]}):
-            for e in _logs(api, f"/api/internal/property/{prop}/logs/?limit=250&offset=0", None, 40):
+            for e in _logs(api, f"/api/internal/property/{prop}/logs/?limit=100&offset=0", None, 40):
                 n = _note(e)
                 if n:
                     n["property"] = n["property"] or prop

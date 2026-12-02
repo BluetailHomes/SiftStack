@@ -63,6 +63,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pm_text_sender import property_logs  # noqa: E402
+
 API = "https://apiv2.reisift.io"
 ROOT = Path(__file__).resolve().parent.parent
 AUDIT_XLSX = ROOT / "audit_2026-10-01" / "SiftStack_FTM_Import_Audit_2026-10-01.xlsx"
@@ -747,7 +750,7 @@ def phase_requalify(ctx: Ctx):
         street = a.get("street") or ""
         short = street in SHORTLIST_STREETS
         full = ctx.api.call(f"/api/internal/property/{uid}/")
-        logs = (ctx.api.call(f"/api/internal/property/{uid}/logs/?limit=250&offset=0") or {}).get("results") or []
+        logs = property_logs(ctx.api, uid)
         sig, last, ni, pre = _signals(logs)
         status, tags, owner = full.get("status") or "", full.get("tags") or [], full.get("owner") or {}
         tier_status = pre if status == ARCHIVE_STATUS and pre else status

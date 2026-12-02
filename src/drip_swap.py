@@ -194,7 +194,7 @@ def handle(api: pts.Sift, pu: str, drips: list[dict], reason: str, wrong: str | 
     """Read the record, decide, and apply (live). Callers check swap_live() first."""
     det = det or api.call(f"/api/internal/property/{pu}/")
     try:
-        evs = (api.call(f"/api/internal/property/{pu}/logs/?limit=250&offset=0") or {}).get("results") or []
+        evs = pts.property_logs(api, pu)
     except RuntimeError:
         evs = None
     stop = pts.record_stop(api, pu, det)
@@ -207,7 +207,7 @@ def preview(api: pts.Sift, pu: str, wrong: str | None = None, det: dict | None =
     """decide() without writing anything (dry runs and the not-yet-live log line)."""
     det = det or api.call(f"/api/internal/property/{pu}/")
     try:
-        evs = (api.call(f"/api/internal/property/{pu}/logs/?limit=250&offset=0") or {}).get("results") or []
+        evs = pts.property_logs(api, pu)
     except RuntimeError:
         evs = None
     return decide(det, evs, pts.record_stop(api, pu, det), wrong, load_ledger())
