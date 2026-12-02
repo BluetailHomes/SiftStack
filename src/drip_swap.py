@@ -230,6 +230,8 @@ def restart_gate(det: dict, stop: dict, drips: list[dict] | None) -> str | None:
         return "owner has no first name"
     if len(lines) != 1:
         return f"needs exactly one SMS Line tag (has {len(lines)})"
+    if lines[0] in pts.PAUSED_LINES:
+        return f"{lines[0]} is paused for new enrollment (review before resuming)"
     if not primary or primary not in phones:
         return "no primary phone"
     if phones[primary].get("type") != "MOBILE" or (phones[primary].get("status") or "") in pts.BAD_MARKS:
