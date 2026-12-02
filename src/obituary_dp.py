@@ -56,7 +56,7 @@ import config  # noqa: E402
 import smartskip  # noqa: E402
 from llm_client import _extract_response_text  # noqa: E402
 from p1_enrich import LITIGATOR_TAG, score_all, tier_for  # noqa: E402
-from pm_text_sender import DEEP_PROSPECTING_TAG, DP_REVIEW_TAG, STATE_DIR, Sift, _env, _slack, _tag_key, ct_now  # noqa: E402
+from pm_text_sender import DEEP_PROSPECTING_TAG, DP_REVIEW_TAG, STATE_DIR, Sift, property_logs, _env, _slack, _tag_key, ct_now  # noqa: E402
 from weekly_topup import (ACTIVE_STATUSES, BACKUP_DIR, DECLINE_STATUSES, _rows, add_tags, digits,  # noqa: E402
                           ensure_tag, suppress_reason, tag_uuids)
 
@@ -101,7 +101,7 @@ def owner_name(d: dict) -> str:
 def closed_out_on(api: Sift, uuid: str) -> dt.date | None:
     """Date the record last moved to close_out, from its activity log, or None if not found."""
     try:
-        evs = (api.call(f"/api/internal/property/{uuid}/logs/?limit=250&offset=0") or {}).get("results") or []
+        evs = property_logs(api, uuid)
     except RuntimeError:
         return None
     days = [_date(e.get("timestamp")) for e in evs if e.get("event_type") == "property.status.updated"
