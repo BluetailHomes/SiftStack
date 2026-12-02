@@ -38,8 +38,11 @@ def _titles(items) -> list[str]:
     return [t if isinstance(t, str) else (t.get("title") or t.get("name") or "") for t in (items or [])]
 
 
-def score(d: dict, county: str = "Jackson") -> dict:
-    """{'score', 'signals', 'equity_points', 'nbhd_points', 'band_points', 'stack_bonus'} for one detail."""
+def score(d: dict, county: str = "Jackson", nbhd_gated: bool = False) -> dict:
+    """{'score', 'signals', 'equity_points', 'nbhd_points', 'band_points', 'stack_bonus'} for one detail.
+
+    nbhd_gated: the record came from a list already limited to its county's P1 neighborhoods (e.g. the
+    St. Louis County SiftMap presets), so it gets the neighborhood points without a name match."""
     tags = _titles(d.get("tags"))
     texts = tags + _titles(d.get("lists")) + _titles(d.get("system_lists"))
     pts = {}
@@ -64,7 +67,7 @@ def score(d: dict, county: str = "Jackson") -> dict:
         eqp = -2
 
     nbhds = {n.lower() for n in config.TARGET_NEIGHBORHOODS.get(county, ())}
-    nbp = P1_NBHD_POINTS if (d.get("neighborhood") or "").lower() in nbhds else 0
+    nbp = P1_NBHD_POINTS if nbhd_gated or (d.get("neighborhood") or "").lower() in nbhds else 0
     try:
         val = float(d["estimate_value"]) if d.get("estimate_value") not in (None, "") else None
     except (TypeError, ValueError):

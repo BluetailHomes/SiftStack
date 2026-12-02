@@ -68,7 +68,7 @@ CALLBACK_LINE = "8169553574"
 LEGACY_LINES = {"8167889386", "4057641708", "5055201714", "8169553401", "8169680577", "8167100239"}
 LEGACY_TEXT_CAP = 20
 LEGACY_TAG_PREFIX = "Legacy Recall"
-MAX_PER_LINE = 30           # raised from 20 on 2026-11-06 (Kaycie) for the 150-record week
+MAX_PER_LINE = 20           # provisional internal guardrail (Kaycie 2026-11-30); was 30 from 2026-11-06. Not a carrier/campaign limit
 MIN_VM_SECONDS = 20
 SHIFT = ("10:00", "18:00")   # Rahaf's shift, Central, no lunch (her request, from 2026-10-26)
 DIAL_FLOOR = 150             # daily dial floor (rahaf-kpi-scorecard production standards)
@@ -92,6 +92,7 @@ STOP_REVIEW_TAG = ("f06c1d11-3132-475a-bd60-6f276b0d7da3", "STOP – Review")   
 POST_SEQ_HOLD_TAG = ("11989878-10e7-49a9-a697-a5bbf28f324d", "P1 Hold – Post-Sequence")  # no new enrollment
 DEEP_PROSPECTING_TAG = ("b9a0a1a5-06fb-45ef-ab30-123ee12650b2", "Deep Prospecting")       # heir phones; no automated texts
 DP_REVIEW_TAG = (None, "DP Review")  # obituary_dp.py output awaiting Kaycie; created on first live run, matched by title
+HOLD_TAG_PREFIX = "hold "  # _tag_key-normalised title prefix of holding-cohort tags; see enroll_block
 # Owners who get no direct outreach from any automated path (owner uuid -> why).
 NO_DIRECT_OUTREACH = {
     "52f78fea-445b-4d1e-8a1f-27be5269b5ea": "Aram Damirjian: no direct outreach, realtor contact handled separately (Kaycie, 2026-10-27)",
@@ -296,7 +297,7 @@ def load_day(api: Sift, day: str, caller: str, stats: dict | None = None) -> lis
                 "uuid": u, "street": (det.get("address") or {}).get("street") or "", "status": det.get("status"),
                 "assigned_to": det.get("assigned_to"), "tags": det.get("tags") or [], "attempts": det.get("predictivecall_attempts") or 0,
                 "owner_first": (owner.get("first_name") or "").strip(), "owner_dnc": bool(owner.get("dnc")), "owner_opt_out": bool(owner.get("opt_out")),
-                "phones": phones, "stop": stop_policy(owner, phones, dnc_origins(evs)), "blocked": outreach_block(det),
+                "phones": phones, "stop": stop_policy(owner, phones, dnc_origins(evs)), "blocked": outreach_block(det) or hold_cohort(det),
                 "primary": _d10((owner.get("primary_phone") or {}).get("number") if isinstance(owner.get("primary_phone"), dict) else owner.get("primary_phone")),
                 "open_tasks": rec.get("tasks") if isinstance(rec.get("tasks"), int) else None,
                 "calls": sorted(calls.values(), key=lambda c: c["ct"]), "call_days": all_call_days,
@@ -389,9 +390,52 @@ def enroll_block(det: dict) -> str | None:
     """Why this record can't start a new campaign (top-up, am-start, extra numbers), or None."""
     if why := outreach_block(det):
         return why
-    if _tag_key(POST_SEQ_HOLD_TAG[1]) in {_tag_key(t) for t in det.get("tags") or []}:
+    keys = {_tag_key(t) for t in det.get("tags") or []}
+    if _tag_key(POST_SEQ_HOLD_TAG[1]) in keys:
         return f"tagged {POST_SEQ_HOLD_TAG[1]!r} (finished its sequence)"
+    return hold_cohort(det)
+
+
+def is_hold_tag(title) -> bool:
+    """A holding-cohort tag: title starts with "HOLD " (any case). "P1 Hold – Post-Sequence" and
+    "Holiday ..." are NOT holding-cohort tags."""
+    return _tag_key(title).startswith(HOLD_TAG_PREFIX)
+
+
+def hold_cohort(det: dict) -> str | None:
+    """Holding cohorts (e.g. "HOLD STL Pilot 2026-11", Kaycie 2026-11-30) get no automated outreach of
+    any kind, even if SiftMap auto-add later gives them the P1 tag and a rung list. Removing the tag
+    only makes a record eligible again; nothing starts until a normal job picks it up."""
+    if held := sorted(_tag_key(t) for t in det.get("tags") or [] if is_hold_tag(t)):
+        return f"tagged {held[0]!r} (holding cohort, no campaigns until approved)"
     return None
+
+
+# Words that show up in DataSift first_name but are not a person's first name. A text must never
+# open "Hey Estate," / "Hey Unknown,". (Blank-name fallback, CEO 2026-12-01: never invent a name.)
+NOT_A_FIRST_NAME = {"estate", "of", "the", "trust", "trustee", "unknown", "owner", "current", "resident",
+                    "occupant", "heirs", "heir", "deceased", "etal", "et", "al", "llc", "inc", "co", "na", "none",
+                    "mr", "mrs", "ms", "dr"}
+
+
+def greeting_name(owner: dict | None) -> str | None:
+    """The first name to put after "Hey ", or None. Uses ONLY DataSift's owner.first_name: never takes a
+    token from last_name/company (order is ambiguous) and never guesses. Rejects initials, junk words
+    and anything with digits; first token only, Title-cased per hyphen/apostrophe part."""
+    raw = ((owner or {}).get("first_name") or "").strip()
+    tok = raw.split()[0].strip(".,;:()\"") if raw else ""
+    if len(tok.replace("-", "").replace("'", "")) < 2 or not tok.replace("-", "").replace("'", "").isalpha():
+        return None
+    if tok.lower().replace("'", "") in NOT_A_FIRST_NAME:
+        return None
+    return "-".join("'".join(p[:1].upper() + p[1:].lower() for p in part.split("'")) for part in tok.split("-"))
+
+
+def nameless(msg: str) -> str:
+    """Drop an empty greeting slot: "Hey , it's Britney" -> "Hey, it's Britney" (pm-texts has done this
+    since October). Only the code-sent texts can use it; DataSift drips render {{owner.first_name}}
+    themselves, so nameless records stay out of native drips until Kaycie approves nameless copy."""
+    return msg.replace("Hey , ", "Hey, ").replace("Hi , ", "Hi, ")
 
 
 def review_tags_problem(api) -> str | None:
@@ -529,8 +573,8 @@ def plan_pm_texts(models: list[dict], day: str, caller: str, already_sent: set[s
             seen_numbers.add(n)
             # Day N = the record's attempt number: Call Attempts after today's bump, or +1 if not bumped yet.
             day_no = max(1, min(5, m["attempts"] if m["attempt_bumps"] else m["attempts"] + 1))
-            first = m["owner_first"].split()[0].title() if m["owner_first"] else ""
-            msg = TEMPLATES[day_no].format(first=first, street=m["street"]).replace("Hey , ", "Hey, ")
+            first = greeting_name({"first_name": m["owner_first"]}) or ""
+            msg = nameless(TEMPLATES[day_no].format(first=first, street=m["street"]))
             entry = {"uuid": m["uuid"], "street": m["street"], "owner_first": first, "to": n, "tier": tier(m, n),
                      "vm_time": c["ct"].strftime("%H:%M"), "vm_seconds": c["dur"], "day": day_no, "message": msg}
             if why:
@@ -1069,8 +1113,8 @@ def am_start_gate(det: dict, stop: dict, drips: list[dict] | None, batch_tag: st
         return f"missing tag {batch_tag!r}"
     if det.get("assigned_to") != CALLER_USER_UUID:
         return "not assigned to the caller"
-    if not (owner.get("first_name") or "").strip():
-        return "owner has no first name (text would read 'Hey ,')"
+    if not greeting_name(owner):
+        return "owner has no usable first name (drip would read 'Hey ,' or 'Hey Estate,')"
     if len(lines) != 1:
         return f"needs exactly one SMS Line tag (has {len(lines)})"
     if not primary or primary not in phones:
@@ -1364,7 +1408,7 @@ def plan_extra_texts(api: Sift, prior_line_counts: Counter | None = None, ledger
     for u, det, evs in rows:
         owner = det.get("owner") or {}
         street = (det.get("address") or {}).get("street") or ""
-        first = (owner.get("first_name") or "").strip()
+        first = greeting_name(owner) or ""
         lines = [t for t in (det.get("tags") or []) if t in SMS_LINE_TAGS]
         base = {"uuid": u, "street": street, "owner_first": first, "line": lines[0] if len(lines) == 1 else None}
         why = None

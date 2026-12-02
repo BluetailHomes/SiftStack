@@ -226,8 +226,8 @@ def restart_gate(det: dict, stop: dict, drips: list[dict] | None) -> str | None:
         return f"{MOVED_ON}: status is {det.get('status')!r} (someone has taken it from here)"
     if det.get("assigned_to") != pts.CALLER_USER_UUID:
         return "not assigned to the caller"
-    if not (owner.get("first_name") or "").strip():
-        return "owner has no first name"
+    if not pts.greeting_name(owner):
+        return "owner has no usable first name"
     if len(lines) != 1:
         return f"needs exactly one SMS Line tag (has {len(lines)})"
     if not primary or primary not in phones:

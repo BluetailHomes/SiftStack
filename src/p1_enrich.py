@@ -56,7 +56,7 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pm_text_sender import STATE_DIR, Sift, _best_primary, _env, _slack, ct_now  # noqa: E402
-from weekly_topup import BACKUP_DIR, LIST_PREFIX, P1_TAG, RUNGS, _rows, add_tags, digits, ensure_tag, skip_reason  # noqa: E402
+from weekly_topup import BACKUP_DIR, P1_TAG, RUNGS, _rows, add_tags, digits, ensure_tag, skip_reason  # noqa: E402
 
 TIERS = (("Dial First", 81), ("Dial Second", 61), ("Dial Third", 41), ("Dial Fourth", 21), ("Drop", 0))
 TIER_TAGS = {t for t, _ in TIERS}
@@ -118,7 +118,7 @@ def plan(api: Sift) -> dict:
         sys.exit(f"Tag '{P1_TAG}' not found")
     owners, entities, counts, seen = {}, [], Counter(), set()
     for r in RUNGS:
-        lu = lists.get(LIST_PREFIX + r)
+        lu = lists.get(r)
         if not lu:
             continue
         for row in api.search({"any_lists": [lu], "any_tags": [p1]}):

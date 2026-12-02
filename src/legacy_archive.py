@@ -88,7 +88,8 @@ ACTIVE = ["new_lead", "No Contact New Lead", "Cold Lead", "Warm Lead", "Hot Lead
           "Ghosting Lead", "follow_up", "lead", "prospecting", "underwrite", "push_deal",
           "refer_lead", "under_contract", "transactions", "listed"]
 BOARDS = ("Lead Management", "Acquisitions", "Transactions")
-KEEP_LIST_PREFIXES = ("Jackson - Priority 1",)
+KEEP_LIST_PREFIXES = ("Jackson - Priority 1", "St. Louis County - Priority 1", "St. Louis City - Priority 1",
+                      "Greene - Priority 1")
 KEEP_LISTS = ("Obituary", "Buyer Prospecting - Bluetail Markets")
 V1_MARK = "| v1 |"
 V1_KEEP_PREFIX = "KC |"          # Jackson County list, NOT a dormant market

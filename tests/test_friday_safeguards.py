@@ -136,14 +136,21 @@ def test_record_stop_unreadable_logs_holds():
 # ------------------------------------------------------------ capacity
 
 def test_line_capacity_monday_room():
-    assert pts.line_capacity(0, 0, 0) == 14       # (30-0-0-2)//2, under the 30 ceiling
+    assert pts.line_capacity(0, 0, 0) == (pts.MAX_PER_LINE - 2) // 2   # 9 at the 20/day cap
 
 
 def test_line_capacity_counts_sent_running_and_started():
-    assert pts.line_capacity(0, 6, 0) == 11       # (30-6-0-2)//2
-    assert pts.line_capacity(0, 0, 5) == 9        # (30-0-10-2)//2
-    assert pts.line_capacity(25, 0, 0) == 5       # ceiling 30 minus 25 already started
-    assert pts.line_capacity(0, 29, 3) == 0       # never negative
+    cap = pts.MAX_PER_LINE
+    assert pts.line_capacity(0, 6, 0) == (cap - 6 - 2) // 2
+    assert pts.line_capacity(0, 0, 5) == max(0, (cap - 10 - 2) // 2)
+    assert pts.line_capacity(pts.MAX_NEW_PER_LINE - 2, 0, 0) == min(2, (cap - 2) // 2)  # started-today ceiling
+    assert pts.line_capacity(0, cap - 1, 3) == 0  # never negative
+
+
+def test_provisional_cap_is_20():
+    # Kaycie 2026-11-30: 20 texts per line per day, provisional internal guardrail.
+    assert pts.MAX_PER_LINE == 20
+    assert pts.line_capacity(0, 0, 0) == 9
 
 
 # ------------------------------------------------------------ am-start gate
@@ -455,8 +462,9 @@ def test_load_capacity_counts_running_drips_per_line():
             patch.object(pts, "count_sent_by_line", return_value=(Counter({pts.SMS_LINE_NUMBERS["SMS Line B"]: 4}), Counter())), \
             patch.object(pts, "drip_histories", return_value=rows):
         cap = pts.load_capacity(None, Counter())
-    assert cap["SMS Line B"] == {"sent": 4, "running": 3, "started": 0, "capacity": 9}   # (30-4-6-2)//2
-    assert cap["SMS Line A"]["capacity"] == 14
+    c = pts.MAX_PER_LINE
+    assert cap["SMS Line B"] == {"sent": 4, "running": 3, "started": 0, "capacity": (c - 4 - 6 - 2) // 2}
+    assert cap["SMS Line A"]["capacity"] == (c - 2) // 2
 
 
 # ------------------------------------------------------------ probate/obituary go to deep prospecting
@@ -526,7 +534,7 @@ def _fresh(n, **kw):
 class PlanApi(FakeApi):
     def call(self, path, method="GET", body=None):
         if path.startswith("/api/internal/list/"):
-            return {"results": [{"uuid": f"L{i}", "title": wt.LIST_PREFIX + r} for i, r in enumerate(wt.RUNGS)]}
+            return {"results": [{"uuid": f"L{i}", "title": r} for i, r in enumerate(wt.RUNGS)]}
         return super().call(path, method, body)
 
 
@@ -548,14 +556,16 @@ def test_pinned_plan_takes_exactly_the_reviewed_batch(tmp_path):
 def test_plan_takes_lowest_doors_per_deal_rung_first():
     assert [wt.doors_per_deal(r) for r in wt.RUNGS] == sorted(wt.doors_per_deal(r) for r in wt.RUNGS)
     old, new = _fresh("8165550101", owner={"uuid": "o-old"}), _fresh("8165550102", owner={"uuid": "o-new"})
-    old["_list"] = "L3"            # a rung already in preset 01, higher doors per deal
+    # a Jackson rung already in preset 01, higher doors per deal (same market, so neither gets gated nbhd points)
+    j = next(i for i, r in enumerate(wt.RUNGS) if i and r.startswith(wt.JACKSON))
+    old["_list"] = f"L{j}"
     new["_list"] = "L0"            # e.g. a fresh SiftMap auto-add in the lowest rung, not in preset 01 yet
     api = PlanApi({"old": old, "new": new}, tags=FakeApi.TAGS + [{"uuid": "t-p1", "title": wt.P1_TAG}])
-    p01 = {"uuid": wt.PRESET_01_UUID, "filters": {"must": {"any_lists": ["L3"]}}}
+    p01 = {"uuid": wt.PRESET_01_UUID, "filters": {"must": {"any_lists": [f"L{j}"]}}}
     with patch.object(wt, "load_presets", return_value=(p01, {"uuid": "p02"})):
         p = wt.plan(api, 1)
     assert [r["uuid"] for r in p["eligible"]] == ["new"]
-    assert p["rungs_added"] == [wt.RUNGS[0]] and p["rungs_added_uuids"] == ["L0"]
+    assert p["rungs_added"] == [wt.short_rung(wt.RUNGS[0])] and p["rungs_added_uuids"] == ["L0"]
 
 
 def test_pm_text_cap_goes_to_blitz_before_lane_b():
@@ -602,3 +612,15 @@ def test_am_start_live_without_marker_restarts_held_when_swap_not_live(tmp_path)
             patch.object(drip_swap, "swap_live", return_value=False):
         assert pts.run_am_start(_args(ready_file=str(tmp_path / "missing.json"))) == 1
     assert api.writes == []
+
+
+def test_holding_cohort_tag_blocks_enrollment():
+    # Kaycie 2026-11-30: the STL pilot HOLD cohort never enters a campaign, even if SiftMap auto-add
+    # later gives it the P1 tag and a rung list.
+    pilot = _det(tags=("Priority 1", "HOLD STL Pilot 2026-11"))
+    assert pts.outreach_block(pilot) is None
+    assert "holding cohort" in pts.enroll_block(pilot)
+    assert "holding cohort" in pts.enroll_block(_det(tags=("hold – stl pilot 2026-11",)))
+    # existing tags that merely contain "hold" are unaffected
+    assert pts.enroll_block(_det(tags=("Legacy Reopen - Litigator Hold",))) is None
+    assert "Post-Sequence" in pts.enroll_block(_det(tags=(HOLD,)))
