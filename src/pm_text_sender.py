@@ -1813,6 +1813,11 @@ def run_call_watch(args) -> int:
 
 
 def main() -> int:
+    # Reports use symbols like "≥" and "✗"; the Windows console (cp1252) can't print
+    # them and the run crashes. Print UTF-8 everywhere (no-op on GitHub Actions).
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("pm-texts", help="afternoon voicemail follow-up texts")
