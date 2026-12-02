@@ -20,7 +20,7 @@ def _ph(n, tag="Dial First", status=None, typ="MOBILE", dict_tags=False):
             "tags": [{"title": tag}] if dict_tags else [tag]}
 
 
-def _det(primary="8165550001", phones=None, status="prospecting", tags=("SMS Line B", "Priority 1")):
+def _det(primary="8165550001", phones=None, status="prospecting", tags=("SMS Line A", "Priority 1")):
     phones = phones if phones is not None else [
         _ph("8165550001", status="WRONG"), _ph("(816) 555-0002", "Dial Second"), _ph("8165550003", "Dial Third")]
     return {"uuid": "p1", "status": status, "tags": list(tags), "assigned_to": pts.CALLER_USER_UUID,

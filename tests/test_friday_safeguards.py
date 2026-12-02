@@ -136,14 +136,14 @@ def test_record_stop_unreadable_logs_holds():
 # ------------------------------------------------------------ capacity
 
 def test_line_capacity_monday_room():
-    assert pts.line_capacity(0, 0, 0) == 14       # (30-0-0-2)//2, under the 30 ceiling
+    assert pts.line_capacity(0, 0, 0) == 9        # (20-0-0-2)//2 at the provisional 20/day cap
 
 
 def test_line_capacity_counts_sent_running_and_started():
-    assert pts.line_capacity(0, 6, 0) == 11       # (30-6-0-2)//2
-    assert pts.line_capacity(0, 0, 5) == 9        # (30-0-10-2)//2
+    assert pts.line_capacity(0, 6, 0) == 6        # (20-6-0-2)//2
+    assert pts.line_capacity(0, 0, 5) == 4        # (20-0-10-2)//2
     assert pts.line_capacity(25, 0, 0) == 5       # ceiling 30 minus 25 already started
-    assert pts.line_capacity(0, 29, 3) == 0       # never negative
+    assert pts.line_capacity(0, 19, 3) == 0       # never negative
 
 
 # ------------------------------------------------------------ am-start gate
@@ -455,8 +455,8 @@ def test_load_capacity_counts_running_drips_per_line():
             patch.object(pts, "count_sent_by_line", return_value=(Counter({pts.SMS_LINE_NUMBERS["SMS Line B"]: 4}), Counter())), \
             patch.object(pts, "drip_histories", return_value=rows):
         cap = pts.load_capacity(None, Counter())
-    assert cap["SMS Line B"] == {"sent": 4, "running": 3, "started": 0, "capacity": 9}   # (30-4-6-2)//2
-    assert cap["SMS Line A"]["capacity"] == 14
+    assert cap["SMS Line B"] == {"sent": 4, "running": 3, "started": 0, "capacity": 4}   # (20-4-6-2)//2
+    assert cap["SMS Line A"]["capacity"] == 9
 
 
 # ------------------------------------------------------------ probate/obituary go to deep prospecting
@@ -536,10 +536,10 @@ def test_pinned_plan_takes_exactly_the_reviewed_batch(tmp_path):
     api = PlanApi(props, tags=FakeApi.TAGS + [{"uuid": "t-p1", "title": wt.P1_TAG}])
     p01 = {"uuid": wt.PRESET_01_UUID, "filters": {"must": {"any_lists": ["L0"]}}}
     f = tmp_path / "batch.csv"
-    f.write_text("seq,line,property_uuid\n1,B,u3\n2,A,u1\n3,C,u4\n4,D,missing\n")
+    f.write_text("seq,line,property_uuid\n1,K,u3\n2,A,u1\n3,C,u4\n4,D,missing\n")
     with patch.object(wt, "load_presets", return_value=(p01, {"uuid": "p02"})):
         p = wt.plan(api, 45, pinned=wt.load_pinned(str(f)))
-    assert [(r["uuid"], r["line"]) for r in p["eligible"]] == [("u3", "B"), ("u1", "A")]
+    assert [(r["uuid"], r["line"]) for r in p["eligible"]] == [("u3", "K"), ("u1", "A")]
     assert p["pinned"] and not p["mail_only"] and p["index_unreadable"] == 0
     assert any(k.startswith("owner-level") for k in p["skipped"])           # u4 shares a decliner's phone
     assert p["skipped"]["pinned record not in a P1 rung search"] == 1         # 'missing'

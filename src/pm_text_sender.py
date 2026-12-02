@@ -68,7 +68,7 @@ CALLBACK_LINE = "8169553574"
 LEGACY_LINES = {"8167889386", "4057641708", "5055201714", "8169553401", "8169680577", "8167100239"}
 LEGACY_TEXT_CAP = 20
 LEGACY_TAG_PREFIX = "Legacy Recall"
-MAX_PER_LINE = 30           # raised from 20 on 2026-11-06 (Kaycie) for the 150-record week
+MAX_PER_LINE = 20           # provisional internal guardrail (Kaycie 2026-11-30); was 30 from 2026-11-06. Not a carrier/campaign limit
 MIN_VM_SECONDS = 20
 SHIFT = ("10:00", "18:00")   # Rahaf's shift, Central, no lunch (her request, from 2026-10-26)
 DIAL_FLOOR = 150             # daily dial floor (rahaf-kpi-scorecard production standards)
@@ -1009,6 +1009,11 @@ SMS_LINE_TAGS = (tuple(f"SMS Line {x}" for x in "ABCDEFGHIJK")   # F-K added 202
 # 30 is a ceiling, not a target: line_capacity() lowers it for texts the line already sent today,
 # drips still running on it, and the chance that DataSift sends a new record's opener twice.
 MAX_NEW_PER_LINE = 30
+# Lines paused for NEW enrollment (C-suite 2026-12-02, one week from Mon 12-07: rejections, a C&D and a
+# 5% STOP rate on 816-329-1107 / 816-955-3316 / 816-643-6610). Conversations already on them continue.
+# No automatic resume: remove a line only after a documented review. Don't move their contacts to
+# other lines.
+PAUSED_LINES = frozenset({"SMS Line B", "SMS Line I", "SMS Line J"})
 CAP_MARGIN = 2
 
 
@@ -1073,6 +1078,8 @@ def am_start_gate(det: dict, stop: dict, drips: list[dict] | None, batch_tag: st
         return "owner has no first name (text would read 'Hey ,')"
     if len(lines) != 1:
         return f"needs exactly one SMS Line tag (has {len(lines)})"
+    if lines[0] in PAUSED_LINES:
+        return f"{lines[0]} is paused for new enrollment (review before resuming)"
     if not primary or primary not in phones:
         best = _best_primary(phones)
         return "no primary phone" + (f" (best candidate ...{best[-4:]})" if best else " and no Dial First/Second mobile")

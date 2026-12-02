@@ -53,7 +53,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pm_text_sender import (  # noqa: E402
     CALLER_EMAIL, CALLER_USER_UUID, DEEP_PROSPECTING_TAG, DP_REVIEW_TAG, POST_SEQ_HOLD_TAG, PRESET_01_TITLE, STATE_DIR, STOP_REVIEW_TAG, Sift, _all_phones,
     _best_primary, _env, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_rows, enroll_block, load_day,
-    record_stop, review_tags_problem,
+    record_stop, review_tags_problem, PAUSED_LINES, line_capacity,
 )
 import top_leads_score  # noqa: E402
 
@@ -88,7 +88,10 @@ def doors_per_deal(rung: str) -> float:
 RUNGS = sorted(_RUNGS, key=doors_per_deal)
 DEFAULT_TARGET = 150                 # 14 per line on Lines A-K (approved 2026-11-06; was 45 from 2026-10-27)
 LINES = tuple("ABCDEFGHIJK")       # even round-robin (F-K added 2026-11-06; D/E ran a light 8-each first week on 10/26)
-LINE_CAP = 14                        # new records per SMS line per Monday = am-start's line_capacity() at 30 texts/line
+LINE_CAP = line_capacity(0, 0, 0)    # new records per SMS line per Monday = am-start's own room: 9 at MAX_PER_LINE 20 (was 14 at 30)
+# Lines that take new records this week. A paused line's share is dropped, not spread over the others
+# (C-suite 2026-12-02: no extra volume elsewhere to compensate), so the target shrinks with it.
+OPEN_LINES = tuple(x for x in LINES if f"SMS Line {x}" not in PAUSED_LINES)
 MAIL_ONLY_TAG = "Mail Only"
 # Ty, Oct 13 workshop [01:49:57]: every probate/obituary record goes to deep prospecting, never
 # straight to calling (5% contact on the decedent's numbers vs 60-70% once heirs are found).
@@ -123,7 +126,7 @@ def next_monday(today: dt.date) -> dt.date:
 
 
 def line_plan(n: int) -> list[str]:
-    return [LINES[i % len(LINES)] for i in range(n)]
+    return [OPEN_LINES[i % len(OPEN_LINES)] for i in range(n)]
 
 
 def _d10(n) -> str:
@@ -304,8 +307,8 @@ def load_pinned(path: str) -> dict:
     with open(path, newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     pinned = {r["property_uuid"].strip(): r["line"].strip().upper() for r in rows if (r.get("property_uuid") or "").strip()}
-    if len(pinned) != len(rows) or any(ln not in LINES for ln in pinned.values()):
-        sys.exit(f"{path}: every row needs a unique property_uuid and a line in {LINES}")
+    if len(pinned) != len(rows) or any(ln not in OPEN_LINES for ln in pinned.values()):
+        sys.exit(f"{path}: every row needs a unique property_uuid and a line in {OPEN_LINES} (paused lines take no new records)")
     return pinned
 
 
@@ -748,6 +751,10 @@ def main() -> int:
         idx.save(index_path(batch_date))
     except OSError as e:
         print(f"Could not save the owner-level index ({e}); validate will rebuild it.")
+    if args.target > len(OPEN_LINES) * LINE_CAP:
+        print(f"Target {args.target} lowered to {len(OPEN_LINES) * LINE_CAP}: {len(OPEN_LINES)} open lines x {LINE_CAP} "
+              f"(paused: {', '.join(sorted(PAUSED_LINES)) or 'none'})")
+        args.target = len(OPEN_LINES) * LINE_CAP
     p = plan(api, args.target, pinned=load_pinned(args.uuids_file) if args.uuids_file else None, idx=idx)
     exists = f"Batch {batch_date}" in tag_uuids(api)
     text = report(p, batch_date, args.target, live=live, batch_exists=exists,
