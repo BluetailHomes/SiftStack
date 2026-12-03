@@ -340,6 +340,22 @@ def test_outreach_and_enroll_blocks():
     assert "DP Review" in pts.outreach_block(review) and "DP Review" in pts.enroll_block(review)
 
 
+
+def test_hold_cohorts_block_enrollment_and_pm_texts():
+    for t in ("HOLD Recovery 2026-12", "HOLD STL Pilot", "hold recovery 2026-12"):
+        d = _det(tags=(BATCH, "SMS Line A", t))
+        assert pts.is_hold_tag(t)
+        assert "holding cohort" in pts.enroll_block(d)          # top-up, am-start, extra-texts, drip restart
+        assert "holding cohort" in pts.hold_cohort(d)           # pm-texts model "blocked"
+        assert pts.outreach_block(d) is None                    # STOP/DP semantics unchanged
+    for t in (HOLD, "Holiday Pause", "Holdover", "SMS Line A", "Text Only"):
+        assert not pts.is_hold_tag(t)
+    assert pts.hold_cohort(_det(tags=(BATCH, "Holiday Pause"))) is None
+    assert pts.enroll_block(_det(tags=(BATCH, "Holiday Pause"))) is None
+    # Post-Sequence keeps its own reason; STOP still wins over HOLD.
+    assert "Post-Sequence" in pts.enroll_block(_det(tags=(BATCH, HOLD, "HOLD STL Pilot")))
+    assert "STOP" in pts.enroll_block(_det(tags=(BATCH, STOP_REVIEW, "HOLD STL Pilot")))
+
 def test_gates_refuse_excluded_records():
     ok = pts.stop_policy({}, {}, {})
     for d in (_det(tags=(BATCH, "SMS Line A", STOP_REVIEW)), _det(tags=(BATCH, "SMS Line A", HOLD)), _det(owner={"uuid": ARAM})):
@@ -357,6 +373,21 @@ def test_pm_text_plan_skips_stop_review_record():
         to_send, skipped = pts.plan_pm_texts([m], "2026-10-28", "c", set())[:2]
     assert not to_send and "no automated outreach" in skipped[0]["why"]
 
+
+
+def test_hold_cohort_refused_by_am_start_topup_and_pm_texts():
+    ok = pts.stop_policy({}, {}, {})
+    d = _det(tags=(BATCH, "SMS Line A", "HOLD Recovery 2026-12"))
+    assert "holding cohort" in pts.am_start_gate(d, ok, [], BATCH)
+    assert wt.skip_reason(dict(d, assigned_to=None)).startswith("excluded")
+    m = {"uuid": "u1", "street": "1 MAIN ST", "status": "prospecting", "owner_first": "JANE", "tags": ["HOLD Recovery 2026-12"],
+         "phones": {PRIMARY: _phone(PRIMARY)}, "stop": pts.stop_policy({}, {PRIMARY: _phone(PRIMARY)}, {}),
+         "blocked": pts.outreach_block(d) or pts.hold_cohort(d), "sms_out": [], "sms_in": [], "marks": [], "attempts": 1, "attempt_bumps": 1,
+         "calls": [{"by": "c", "dir": "outbound", "result": "answered", "to": PRIMARY, "dur": 40,
+                    "ct": dt.datetime(2026, 10, 28, 14, 0)}]}
+    with patch.object(pts, "final_mark", return_value="NO_ANSWER"):
+        to_send, skipped = pts.plan_pm_texts([m], "2026-10-28", "c", set())[:2]
+    assert not to_send and "holding cohort" in skipped[0]["why"]
 
 def test_review_tags_problem_fails_closed():
     assert pts.review_tags_problem(FakeApi({})) is None

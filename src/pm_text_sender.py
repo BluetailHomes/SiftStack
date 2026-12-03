@@ -296,7 +296,7 @@ def load_day(api: Sift, day: str, caller: str, stats: dict | None = None) -> lis
                 "uuid": u, "street": (det.get("address") or {}).get("street") or "", "status": det.get("status"),
                 "assigned_to": det.get("assigned_to"), "tags": det.get("tags") or [], "attempts": det.get("predictivecall_attempts") or 0,
                 "owner_first": (owner.get("first_name") or "").strip(), "owner_dnc": bool(owner.get("dnc")), "owner_opt_out": bool(owner.get("opt_out")),
-                "phones": phones, "stop": stop_policy(owner, phones, dnc_origins(evs)), "blocked": outreach_block(det),
+                "phones": phones, "stop": stop_policy(owner, phones, dnc_origins(evs)), "blocked": outreach_block(det) or hold_cohort(det),
                 "primary": _d10((owner.get("primary_phone") or {}).get("number") if isinstance(owner.get("primary_phone"), dict) else owner.get("primary_phone")),
                 "open_tasks": rec.get("tasks") if isinstance(rec.get("tasks"), int) else None,
                 "calls": sorted(calls.values(), key=lambda c: c["ct"]), "call_days": all_call_days,
@@ -385,13 +385,32 @@ def outreach_block(det: dict) -> str | None:
     return NO_DIRECT_OUTREACH.get((det.get("owner") or {}).get("uuid"))
 
 
+# Holding cohorts (e.g. "HOLD Recovery 2026-12", "HOLD STL Pilot"): records parked by a Kaycie
+# decision until she releases them. Matched by title prefix so a new HOLD cohort is covered without
+# a code change. "P1 Hold – Post-Sequence" and "Holiday ..." do not start with "HOLD " and are not
+# holding cohorts (Post-Sequence has its own rule below).
+HOLD_TAG_PREFIX = "hold "
+
+
+def is_hold_tag(title) -> bool:
+    """A holding-cohort tag: its title starts with "HOLD " (any case)."""
+    return _tag_key(title).startswith(HOLD_TAG_PREFIX)
+
+
+def hold_cohort(det: dict) -> str | None:
+    """Why a record in a holding cohort gets no automated outreach, or None."""
+    if held := sorted(_tag_key(t) for t in det.get("tags") or [] if is_hold_tag(t)):
+        return f"tagged {held[0]!r} (holding cohort, no automated outreach until released)"
+    return None
+
+
 def enroll_block(det: dict) -> str | None:
-    """Why this record can't start a new campaign (top-up, am-start, extra numbers), or None."""
+    """Why this record can't start a new campaign (top-up, am-start, extra numbers, drip restart), or None."""
     if why := outreach_block(det):
         return why
     if _tag_key(POST_SEQ_HOLD_TAG[1]) in {_tag_key(t) for t in det.get("tags") or []}:
         return f"tagged {POST_SEQ_HOLD_TAG[1]!r} (finished its sequence)"
-    return None
+    return hold_cohort(det)
 
 
 def review_tags_problem(api) -> str | None:

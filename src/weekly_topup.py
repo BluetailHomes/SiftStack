@@ -52,7 +52,7 @@ from collections import Counter, defaultdict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pm_text_sender import (  # noqa: E402
     CALLER_EMAIL, CALLER_USER_UUID, DEEP_PROSPECTING_TAG, DP_REVIEW_TAG, POST_SEQ_HOLD_TAG, PRESET_01_TITLE, STATE_DIR, STOP_REVIEW_TAG, Sift, _all_phones,
-    _best_primary, _env, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_rows, enroll_block, load_day,
+    _best_primary, _env, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_rows, enroll_block, is_hold_tag, load_day,
     record_stop, review_tags_problem, PAUSED_LINES, line_capacity,
 )
 import top_leads_score  # noqa: E402
@@ -342,6 +342,8 @@ def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | N
     # checks each detail again.
     never = base.setdefault("must_not", {}).setdefault("any_tags", [])
     never += [u for u, _ in (STOP_REVIEW_TAG, POST_SEQ_HOLD_TAG) if u not in never]
+    # Holding cohorts ("HOLD ...") stay out of the search too; enroll_block() re-checks each detail.
+    never += [t["uuid"] for t in tags if is_hold_tag(t.get("title")) and t.get("uuid") and t["uuid"] not in never]
 
     # Cleared obituary records: last source, so a P1 rung wins a tie. Same base filters, but searched
     # on the obituary list + "DP Researched" instead of a rung list + Priority 1; skip_reason()
