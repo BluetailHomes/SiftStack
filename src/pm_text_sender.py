@@ -236,89 +236,174 @@ def _actor(e: dict) -> str:
     return _who(e)
 
 
-def load_day(api: Sift, day: str, caller: str, stats: dict | None = None) -> list[dict]:
-    """Every record with activity on `day` (Central), modelled for the rules below.
-    `stats`, when given, is filled with {"selected", "skipped", "errors"}: records the search
-    returned, records dropped because their logs or detail could not be read, and failed
-    source queries (the caller adds its own). A skipped record never stops the day."""
+def _stats(stats: dict | None) -> dict:
     stats = stats if stats is not None else {}
     for k in ("selected", "skipped", "errors"):
         stats.setdefault(k, 0)
+    return stats
+
+
+def _model_record(api: Sift, rec: dict, day: str, caller: str, stats: dict) -> dict | None:
+    """One record's model for `day`, or None when it had no activity that day.
+    A record whose logs/detail can't be read (or are malformed) counts in stats["skipped"]: the
+    kpi scorecard and pm-texts both treat any skip as an INCOMPLETE day, never a quiet one."""
+    u = rec.get("uuid")
+    try:
+        evs = property_logs(api, u)
+    except RuntimeError:
+        stats["skipped"] += 1
+        return None
+    today, all_call_days = [], set()
+    for e in evs:
+        t = to_ct(e.get("timestamp", ""))
+        if not t:
+            continue
+        e["_ct"] = t
+        if e.get("event_type") == "owner.call.made":
+            c = (e.get("payload") or {}).get("call") or {}
+            if (c.get("external_user") or {}).get("email") == caller and c.get("direction") == "outbound":
+                all_call_days.add(t.date().isoformat())
+        if t.date().isoformat() == day:
+            today.append(e)
+    if not today:
+        return None
+    today.sort(key=lambda e: e["_ct"])
+    try:
+        det = api.call(f"/api/internal/property/{u}/")
+    except RuntimeError:
+        stats["skipped"] += 1
+        return None
+    try:
+        # A malformed log row or detail costs that one record, not the whole day.
+        owner = det.get("owner") or {}
+        phones = _all_phones(det)
+        calls: dict[str, dict] = {}
+        for e in today:
+            et = e["event_type"]
+            if et.startswith("owner.call."):
+                c = e["payload"]["call"]
+                cc = calls.setdefault(c["uuid"], {"ct": e["_ct"], "id": c.get("external_id"), "from": c.get("origin_number") or "", "to": c.get("destination_number") or "",
+                                                  "dir": c.get("direction"), "by": (c.get("external_user") or {}).get("email"), "dur": None, "result": None, "rec": None})
+                if et == "owner.call.answered":
+                    cc.update(result="answered", dur=c.get("duration"), rec=c.get("recording"))
+                elif et == "owner.call.noanswer":
+                    cc["result"] = "noanswer"
+                elif et in ("owner.call.missed", "owner.call.received"):
+                    cc["result"] = "inbound"
+        m = {
+            "uuid": u, "street": (det.get("address") or {}).get("street") or "", "status": det.get("status"),
+            "assigned_to": det.get("assigned_to"), "tags": det.get("tags") or [], "attempts": det.get("predictivecall_attempts") or 0,
+            "owner_first": (owner.get("first_name") or "").strip(), "owner_dnc": bool(owner.get("dnc")), "owner_opt_out": bool(owner.get("opt_out")),
+            "phones": phones, "stop": stop_policy(owner, phones, dnc_origins(evs)), "blocked": outreach_block(det) or hold_cohort(det),
+            "primary": _d10((owner.get("primary_phone") or {}).get("number") if isinstance(owner.get("primary_phone"), dict) else owner.get("primary_phone")),
+            "open_tasks": rec.get("tasks") if isinstance(rec.get("tasks"), int) else None,
+            "calls": sorted(calls.values(), key=lambda c: c["ct"]), "call_days": all_call_days,
+            "sms_out": [{"ct": e["_ct"], "from": e["payload"]["sms"].get("origin_number") or "", "to": e["payload"]["sms"].get("destination_number") or "",
+                         "manual": bool((e["payload"]["sms"].get("external_user") or {}).get("email")),
+                         "by": (e["payload"]["sms"].get("external_user") or {}).get("email")} for e in today if e["event_type"] == "owner.sms.sent"],
+            "sms_in": [{"ct": e["_ct"], "from": e["payload"]["sms"].get("origin_number") or "", "text": e["payload"]["sms"].get("message") or ""}
+                       for e in today if e["event_type"] == "owner.sms.received"],
+            "marks": [{"ct": e["_ct"], "phone": e["payload"]["owner"].get("phone"), "frm": (e["payload"]["owner"].get("status") or [None, None])[0], "to": (e["payload"]["owner"].get("status") or [None, None])[-1], "by": _who(e)}
+                      for e in today if e["event_type"] == "owner.phone.status.updated"],
+            "status_changes": [{"ct": e["_ct"], "to": (e["payload"]["property"].get("status") or [None, None])[-1], "by": _who(e)} for e in today if e["event_type"] == "property.status.updated"],
+            "attempt_bumps": [e["_ct"] for e in today if e["event_type"] == "property.predictivecall.attempts.increased" and _who(e) == caller],
+            "notes": [e["_ct"] for e in today if e["event_type"] in ("property.message.added", "property.message.updated") and _who(e) == caller],
+            "actions": [e["_ct"] for e in today if _actor(e) == caller],
+            "task_events": sum(1 for e in today if "task" in e["event_type"] and _actor(e) == caller),
+            "tags_added": [(t, _who(e)) for e in today if e["event_type"] == "property.tags.added" for t in ((e.get("payload") or {}).get("tags") or [])],
+        }
+    except (KeyError, TypeError, AttributeError, ValueError):
+        stats["skipped"] += 1
+        return None
+    return m
+
+
+def load_day(api: Sift, day: str, caller: str, stats: dict | None = None) -> list[dict]:
+    """FULL load: every clean record updated around `day` (Central), modelled for the rules below.
+    `stats` gets {"selected", "skipped", "errors"}: records the search returned, records dropped
+    because their logs/detail could not be read, and failed source queries (which also raise). Slow (~70 min on 2026-12-02); kept as the reference for load_day_calls()."""
+    stats = _stats(stats)
     d0 = dt.date.fromisoformat(day)
-    rows = api.search({"property_type": "clean", "updated": [(d0 - dt.timedelta(days=1)).isoformat(), (d0 + dt.timedelta(days=1)).isoformat()]})
+    try:
+        rows = api.search({"property_type": "clean", "updated": [(d0 - dt.timedelta(days=1)).isoformat(), (d0 + dt.timedelta(days=1)).isoformat()]})
+    except RuntimeError:
+        stats["errors"] += 1
+        raise
     stats["selected"] += len(rows)
-    models = []
-    for rec in rows:
-        u = rec.get("uuid")
-        try:
-            evs = property_logs(api, u)
-        except RuntimeError:
-            stats["skipped"] += 1
-            continue
-        today, all_call_days = [], set()
-        for e in evs:
-            t = to_ct(e.get("timestamp", ""))
-            if not t:
-                continue
-            e["_ct"] = t
-            if e.get("event_type") == "owner.call.made":
-                c = (e.get("payload") or {}).get("call") or {}
-                if (c.get("external_user") or {}).get("email") == caller and c.get("direction") == "outbound":
-                    all_call_days.add(t.date().isoformat())
-            if t.date().isoformat() == day:
-                today.append(e)
-        if not today:
-            continue
-        today.sort(key=lambda e: e["_ct"])
-        try:
-            det = api.call(f"/api/internal/property/{u}/")
-        except RuntimeError:
-            stats["skipped"] += 1
-            continue
-        try:
-            # A malformed log row or detail costs that one record, not the whole day.
-            owner = det.get("owner") or {}
-            phones = _all_phones(det)
-            calls: dict[str, dict] = {}
-            for e in today:
-                et = e["event_type"]
-                if et.startswith("owner.call."):
-                    c = e["payload"]["call"]
-                    cc = calls.setdefault(c["uuid"], {"ct": e["_ct"], "id": c.get("external_id"), "from": c.get("origin_number") or "", "to": c.get("destination_number") or "",
-                                                      "dir": c.get("direction"), "by": (c.get("external_user") or {}).get("email"), "dur": None, "result": None, "rec": None})
-                    if et == "owner.call.answered":
-                        cc.update(result="answered", dur=c.get("duration"), rec=c.get("recording"))
-                    elif et == "owner.call.noanswer":
-                        cc["result"] = "noanswer"
-                    elif et in ("owner.call.missed", "owner.call.received"):
-                        cc["result"] = "inbound"
-            m = {
-                "uuid": u, "street": (det.get("address") or {}).get("street") or "", "status": det.get("status"),
-                "assigned_to": det.get("assigned_to"), "tags": det.get("tags") or [], "attempts": det.get("predictivecall_attempts") or 0,
-                "owner_first": (owner.get("first_name") or "").strip(), "owner_dnc": bool(owner.get("dnc")), "owner_opt_out": bool(owner.get("opt_out")),
-                "phones": phones, "stop": stop_policy(owner, phones, dnc_origins(evs)), "blocked": outreach_block(det) or hold_cohort(det),
-                "primary": _d10((owner.get("primary_phone") or {}).get("number") if isinstance(owner.get("primary_phone"), dict) else owner.get("primary_phone")),
-                "open_tasks": rec.get("tasks") if isinstance(rec.get("tasks"), int) else None,
-                "calls": sorted(calls.values(), key=lambda c: c["ct"]), "call_days": all_call_days,
-                "sms_out": [{"ct": e["_ct"], "from": e["payload"]["sms"].get("origin_number") or "", "to": e["payload"]["sms"].get("destination_number") or "",
-                             "manual": bool((e["payload"]["sms"].get("external_user") or {}).get("email")),
-                             "by": (e["payload"]["sms"].get("external_user") or {}).get("email")} for e in today if e["event_type"] == "owner.sms.sent"],
-                "sms_in": [{"ct": e["_ct"], "from": e["payload"]["sms"].get("origin_number") or "", "text": e["payload"]["sms"].get("message") or ""}
-                           for e in today if e["event_type"] == "owner.sms.received"],
-                "marks": [{"ct": e["_ct"], "phone": e["payload"]["owner"].get("phone"), "frm": (e["payload"]["owner"].get("status") or [None, None])[0], "to": (e["payload"]["owner"].get("status") or [None, None])[-1], "by": _who(e)}
-                          for e in today if e["event_type"] == "owner.phone.status.updated"],
-                "status_changes": [{"ct": e["_ct"], "to": (e["payload"]["property"].get("status") or [None, None])[-1], "by": _who(e)} for e in today if e["event_type"] == "property.status.updated"],
-                "attempt_bumps": [e["_ct"] for e in today if e["event_type"] == "property.predictivecall.attempts.increased" and _who(e) == caller],
-                "notes": [e["_ct"] for e in today if e["event_type"] in ("property.message.added", "property.message.updated") and _who(e) == caller],
-                "actions": [e["_ct"] for e in today if _actor(e) == caller],
-                "task_events": sum(1 for e in today if "task" in e["event_type"] and _actor(e) == caller),
-                "tags_added": [(t, _who(e)) for e in today if e["event_type"] == "property.tags.added" for t in ((e.get("payload") or {}).get("tags") or [])],
-            }
-        except (KeyError, TypeError, AttributeError, ValueError):
-            stats["skipped"] += 1
-            continue
-        models.append(m)
-    return models
+    return [m for m in (_model_record(api, rec, day, caller, stats) for rec in rows) if m]
+
+
+ACCOUNT_LOG_CAP = 60000  # rows; a busy day is ~2,000. Hitting it raises instead of returning a partial day.
+
+
+def account_logs(api: Sift, start_utc: str, end_utc: str, cap: int = ACCOUNT_LOG_CAP) -> list[dict]:
+    """Every account-wide activity event in [start, end) UTC, cursor-paged 100 at a time.
+    Raises RuntimeError on any read failure or at the cap, so a partial read never looks complete."""
+    q = json.dumps({"must": {"timestamp": [start_utc, end_utc]}})
+    out, cur = [], ""
+    while True:
+        prm = {"query": q, "limit": LOG_PAGE}
+        if cur:
+            prm["cursor"] = cur
+        r = api.call("/api/internal/property/logs/?" + urllib.parse.urlencode(prm)) or {}
+        if not isinstance(r, dict):
+            raise RuntimeError(f"account logs: unexpected response {str(r)[:120]}")
+        rows = r.get("results") or []
+        out.extend(rows)
+        if len(out) >= cap:
+            raise RuntimeError(f"account logs: hit {cap}-row cap, day not fully read")
+        cur = r.get("next_cursor") or ""
+        if not cur or not rows:
+            return out
+
+
+def day_bounds_utc(day: str) -> tuple[str, str]:
+    """[start, end) of Central day `day` in UTC, for the account-log timestamp filter."""
+    def utc_midnight(d: dt.date) -> str:
+        local = dt.datetime.combine(d, dt.time(0))
+        guess = local + dt.timedelta(hours=6)                    # CST; corrected below for CDT
+        return (local - _central_offset(guess)).strftime("%Y-%m-%dT%H:%M:%S")
+    d0 = dt.date.fromisoformat(day)
+    return utc_midnight(d0), utc_midnight(d0 + dt.timedelta(days=1))
+
+
+def call_owner_uuids(events: list[dict]) -> set[str]:
+    """Owners with ANY call event that day (made/answered/noanswer/missed/received, any user).
+    Deliberately wider than the send rule (Rahaf's answered outbound >=20s) so the plan's own
+    skip reasons still see every call that day."""
+    out = set()
+    for e in events:
+        if (e.get("event_type") or "").startswith("owner.call."):
+            c = (e.get("payload") or {}).get("call") or {}
+            o = e.get("resource") if e.get("resource_type") == "owner" else None
+            o = o or (c.get("owner") if isinstance(c.get("owner"), str) else (c.get("owner") or {}).get("uuid"))
+            if o:
+                out.add(o)
+    return out
+
+
+def load_day_calls(api: Sift, day: str, caller: str, stats: dict | None = None, batch: int = 50) -> list[dict]:
+    """NARROW load: only records whose owner had a call event on `day` (Central).
+    account logs for the day -> owner uuids with owner.call.* -> clean properties of those owners
+    -> the same per-record model as load_day(). A voicemail text needs a call that day, so a record
+    without one can never be sent to; load_day_calls() should equal load_day() on the plan; checked against --full-load before deploy."""
+    stats = _stats(stats)
+    a, b = day_bounds_utc(day)
+    try:
+        evs = account_logs(api, a, b)
+        owners = sorted(call_owner_uuids(evs))
+        rows, seen = [], set()
+        for i in range(0, len(owners), batch):
+            for rec in api.search({"owners": owners[i:i + batch], "property_type": "clean"}):
+                if rec.get("uuid") not in seen:
+                    seen.add(rec.get("uuid"))
+                    rows.append(rec)
+    except RuntimeError:
+        stats["errors"] += 1
+        raise
+    stats["call_owners"] = len(owners)
+    stats["selected"] += len(rows)
+    return [m for m in (_model_record(api, rec, day, caller, stats) for rec in rows) if m]
 
 
 def tier(m: dict, number: str) -> str:
@@ -692,12 +777,30 @@ def run_pm_texts(args) -> int:
     sent_log = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else []
     already = {s["to"] for s in sent_log if s.get("ok")}
 
-    models = load_day(api, day, CALLER_EMAIL)
+    stats: dict = {}
+    loader = load_day if getattr(args, "full_load", False) else load_day_calls
+    mode = "LIVE" if live else ("DRY RUN, backtest" if args.day else "DRY RUN - PAUSED (PM_TEXTS_LIVE is off)")
+    try:
+        models = loader(api, day, CALLER_EMAIL, stats)
+    except RuntimeError as ex:
+        # COMPLETE FAILURE: the day's activity could not be read. Never report this as "0 to send".
+        report = (f"PM TEXTS FAILED for {day} ({mode}): could not read the day's call activity, nothing planned or sent.\n"
+                  f"  {str(ex)[:300]}\n  Re-run mode pm-texts after the API recovers (sent_{day}.json prevents double texts).")
+        print(report)
+        if args.slack:
+            _slack(":rotating_light: " + report)
+        _pm_marker(args, day, "FAILED", mode, stats)
+        return 2
     prior_counts = Counter(s.get("line") for s in sent_log if s.get("ok") and s.get("line"))
     to_send, skipped = plan_pm_texts(models, day, CALLER_EMAIL, already, prior_counts)
     to_send = drop_drip_primaries(api, to_send, skipped, models)
-    lines = [f"Afternoon texts for {day} ({'LIVE' if live else 'DRY RUN'}): {sum(1 for e in to_send if not e['overflow'])} to send, "
-             f"{sum(1 for e in to_send if e['overflow'])} over line cap, {len(skipped)} skipped"]
+    held_unreadable = sum(1 for s_ in skipped if s_["why"].startswith("drip state unreadable"))
+    n_send = sum(1 for e in to_send if not e["overflow"])
+    outcome = pm_outcome(stats, n_send, held_unreadable)
+    lines = [f"{outcome} | afternoon texts for {day} ({mode}): {n_send} to send, "
+             f"{sum(1 for e in to_send if e['overflow'])} over line cap, {len(skipped)} skipped",
+             f"  checked: {stats.get('call_owners', '-')} owners with calls today, {stats['selected']} records, "
+             f"{len(models)} with activity, {stats['skipped']} UNREADABLE, {held_unreadable} held (drip state unreadable)"]
     for e in to_send:
         lines.append(f"  {'OVERFLOW' if e['overflow'] else e['line'][-4:]} -> ...{e['to'][-4:]} ({e['tier']}) | {e['street']} | {e['owner_first'] or '(no first name)'} | day {e['day']} | vm {e['vm_time']} {e['vm_seconds']}s")
     sk = Counter(s["why"].split(" (")[0] for s in skipped)
@@ -716,12 +819,51 @@ def run_pm_texts(args) -> int:
             time.sleep(1.5)
         fails = [r for r in results if not r["ok"]]
         lines.append(f"Sent {len(results) - len(fails)}, failed {len(fails)}" + ("".join(f"\n  FAILED ...{r['to'][-4:]} {r['street']}: {r['resp']}" for r in fails)))
+        if fails and outcome != "PARTIAL":
+            outcome = "PARTIAL"
+            lines[0] = "PARTIAL (send failures) " + lines[0]
     report = "\n".join(lines)
     print(report)
-    (STATE_DIR / f"plan_{day}.json").write_text(json.dumps({"to_send": to_send, "skipped": skipped, "results": results}, indent=1, default=str), encoding="utf-8")
+    (STATE_DIR / f"plan_{day}.json").write_text(json.dumps({"to_send": to_send, "skipped": skipped, "results": results, "stats": stats, "outcome": outcome}, indent=1, default=str), encoding="utf-8")
     if args.slack:
-        _slack(report)
-    return 0
+        _slack((":warning: " if outcome == "PARTIAL" else "") + report)
+    _pm_marker(args, day, outcome, mode, stats)
+    # Non-zero on a partial day so the workflow's failure alert fires; what was safe to send went out.
+    return 1 if outcome == "PARTIAL" else 0
+
+
+def _pm_marker(args, day: str, outcome: str, mode: str, stats: dict) -> None:
+    """pm_done_<day>.json in the run artifact: the next morning's check alerts when it is missing
+    (timeout/cancel/never ran) or says FAILED/PARTIAL. Backtests (--day) leave none."""
+    if args.day:
+        return
+    (STATE_DIR / f"pm_done_{day}.json").write_text(json.dumps(
+        {"day": day, "outcome": outcome, "mode": mode, "stats": stats, "at": ct_now().isoformat()}, default=str), encoding="utf-8")
+
+
+def pm_marker_problem(folder: Path, day: str) -> str | None:
+    """None when a pm_done_<day>.json under `folder` says OK / OK - ZERO ELIGIBLE (live or paused)."""
+    hits = sorted(folder.rglob(f"pm_done_{day}.json")) if folder.exists() else []
+    if not hits:
+        return "no afternoon-texts run finished (it did not run, was cancelled or timed out)"
+    seen = []
+    for h in hits:
+        try:
+            m = json.loads(h.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if str(m.get("outcome", "")).startswith("OK"):
+            return None
+        seen.append(f"{m.get('outcome')} ({m.get('mode')}; {m.get('stats')})")
+    return "afternoon-texts run ended " + "; ".join(seen or ["with an unreadable marker"])
+
+
+def pm_outcome(stats: dict, n_send: int, held_unreadable: int = 0) -> str:
+    """OK / OK - ZERO ELIGIBLE / PARTIAL. COMPLETE FAILURE (exit 2), TIMEOUT/CANCELLED and PAUSED
+    are decided by the caller and the workflow, which see the exception, the job timeout and the gate."""
+    if stats.get("skipped") or stats.get("errors") or held_unreadable:
+        return "PARTIAL"
+    return "OK" if n_send else "OK - ZERO ELIGIBLE"
 
 
 # ----------------------------------------------------------------- audit
@@ -1013,6 +1155,25 @@ def run_audit_check(args) -> int:
         print(f"Audit for {day} completed and posted.")
         return 0
     text = f":warning: End-of-day audit for {day} is missing: {problem}. Re-run it from Actions (mode audit, day {day})."
+    print(text)
+    if args.slack:
+        _slack(text)
+    return 1
+
+
+def run_pm_check(args) -> int:
+    """Next-morning check that the previous business day's afternoon-texts run finished with a clean
+    outcome. Catches what the run itself cannot report: timeouts, cancels and days it never ran."""
+    day = args.day or prev_business_day(ct_now().date()).isoformat()
+    if no_text_day(day):
+        print(f"{day} is a no-text day; nothing to check.")
+        return 0
+    problem = pm_marker_problem(Path(args.markers), day)
+    if not problem:
+        print(f"Afternoon texts for {day} finished cleanly.")
+        return 0
+    text = (f":warning: Afternoon voicemail texts for {day}: {problem}. Missed texts are NOT re-sent "
+            f"automatically; check the run before doing anything.")
     print(text)
     if args.slack:
         _slack(text)
@@ -1805,6 +1966,7 @@ def main() -> int:
     p = sub.add_parser("pm-texts", help="afternoon voicemail follow-up texts")
     p.add_argument("--send", action="store_true", help="actually send (default is dry run)")
     p.add_argument("--day", help="YYYY-MM-DD to backtest (dry run only)")
+    p.add_argument("--full-load", action="store_true", help="old slow loader (every record updated that day) instead of the call-activity loader; for verification")
     p.add_argument("--force", action="store_true", help="ignore the Central send window")
     p.add_argument("--slack", action="store_true")
     p.add_argument("--only-between", help="Central window like 16:15-17:00; outside it a --send run does nothing")
@@ -1820,6 +1982,11 @@ def main() -> int:
     ac.add_argument("--markers", default=str(STATE_DIR / "audit_markers"), help="folder of downloaded audit artifacts")
     ac.add_argument("--slack", action="store_true")
     ac.set_defaults(fn=run_audit_check)
+    pc = sub.add_parser("pm-check", help="alert when the previous business day's afternoon texts did not finish cleanly")
+    pc.add_argument("--day", help="day to check (default: previous business day)")
+    pc.add_argument("--markers", default=str(STATE_DIR / "pm_markers"), help="folder of downloaded pm-texts artifacts")
+    pc.add_argument("--slack", action="store_true")
+    pc.set_defaults(fn=run_pm_check)
     m = sub.add_parser("am-start", help="set preset-01 records to Prospecting (starts the morning drip)")
     m.add_argument("--send", action="store_true", help="actually change statuses (default is dry run)")
     m.add_argument("--force", action="store_true")

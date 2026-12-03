@@ -119,14 +119,14 @@ jobs:
           python src/pm_text_sender.py $ARGS
       - name: Alert if the morning start was cancelled or timed out
         # A cancelled step never reaches the script's own Slack report, so say so here.
-        # Failures already alert from the guard and the script themselves; only a cancel/timeout is silent.
-        if: cancelled()
+        # failure() too: a crash before the script's own Slack report was silent before 2026-12-02.
+        if: failure() || cancelled()
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           [ -n "$SLACK_WEBHOOK_URL" ] || exit 0
-          MSG=":x: Morning start was cancelled or timed out before it finished. Records may still be in preset 01 with no status. Check before Rahaf calls: $RUN_URL"
+          MSG=":x: Morning start ${{ job.status }} (failed, cancelled or timed out) before it finished. Records may still be in preset 01 with no status. Check before Rahaf calls: $RUN_URL"
           curl -s -X POST -H 'Content-Type: application/json' -d "{\"text\": \"$MSG\"}" "$SLACK_WEBHOOK_URL" || true
       - uses: actions/upload-artifact@v4
         if: always()
@@ -164,6 +164,9 @@ jobs:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: python src/workflow_run_guard.py pm-texts 16:15-17:00 "Afternoon voicemail texts"
       - name: Afternoon voicemail texts (dry run unless PM_TEXTS_LIVE is "true")
+        # Step timeout under the job's 45 so a hang fails THIS step and the alert below still runs
+        # (12-02: the job timeout cancelled everything, alert included). Narrow load takes minutes.
+        timeout-minutes: 25
         env:
           REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
           SMRTPHONE_API_TOKEN: ${{ secrets.SMRTPHONE_API_TOKEN }}
@@ -179,6 +182,7 @@ jobs:
           echo "python src/pm_text_sender.py $ARGS"
           python src/pm_text_sender.py $ARGS
       - name: Extra-number confirmation texts (dry run unless EXTRA_TEXTS_LIVE is "true")
+        timeout-minutes: 15
         env:
           REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
           SMRTPHONE_API_TOKEN: ${{ secrets.SMRTPHONE_API_TOKEN }}
@@ -194,15 +198,16 @@ jobs:
           if [ "${{ inputs.gate }}" = "true" ]; then ARGS="$ARGS --only-between 16:15-18:30"; fi
           echo "python src/pm_text_sender.py $ARGS"
           python src/pm_text_sender.py $ARGS
-      - name: Alert if the afternoon texts were cancelled or timed out
-        # A cancelled step never reaches the script's own Slack report (11-12 and 11-16 were silent).
-        if: cancelled()
+      - name: Alert if the afternoon texts failed, were cancelled or timed out
+        # A cancelled step never reaches the script's own Slack report (11-12 and 11-16 were silent),
+        # and failures (extra-texts HTTP 400, 11-13..12-02) never alerted. pm-check catches the rest.
+        if: failure() || cancelled()
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           [ -n "$SLACK_WEBHOOK_URL" ] || exit 0
-          MSG=":x: Afternoon voicemail/extra-number texts were cancelled or timed out before they finished. Some texts may not have gone out. Do NOT re-run blindly (double-text risk); check the run first: $RUN_URL"
+          MSG=":x: Afternoon voicemail/extra-number texts ${{ job.status }} (failed, cancelled or timed out). Some texts may not have gone out. Do NOT re-run blindly (double-text risk); check the run first: $RUN_URL"
           curl -s -X POST -H 'Content-Type: application/json' -d "{\"text\": \"$MSG\"}" "$SLACK_WEBHOOK_URL" || true
       - uses: actions/upload-artifact@v4
         if: always()
@@ -277,3 +282,32 @@ jobs:
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: python src/pm_text_sender.py audit-check --slack
+
+  pm-check:
+    # Next-morning heartbeat for the afternoon texts, same pattern as audit-check: alerts when the
+    # previous business day has no pm_done marker (never ran, cancelled, timed out) or the marker
+    # says FAILED/PARTIAL. Runs while PM_TEXTS_LIVE is off too, so a paused job keeps proving it works.
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'am-start' && inputs.gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download recent pm-texts artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p output/pm_texts/pm_markers
+          for RUN in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow pm-text-sender.yml --limit 40 --json databaseId -q '.[].databaseId' || true); do
+            gh run download "$RUN" --repo "$GITHUB_REPOSITORY" -n "pm-texts-$RUN" -D "output/pm_texts/pm_markers/$RUN" 2>/dev/null || true
+          done
+          find output/pm_texts/pm_markers -name 'pm_done_*' || true
+      - name: Check previous business day's afternoon texts
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: python src/pm_text_sender.py pm-check --slack
