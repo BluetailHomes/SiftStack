@@ -112,8 +112,60 @@ async function slack(env, text) {
   } catch (_) { /* alerts are best-effort */ }
 }
 
+// Morning-routine watchdog (added 2026-12-05, approved by Kaycie). The cloud routines that
+// build the board, Rahaf's Doc and the CEO brief POST /heartbeat/<name> as their last step.
+// On the */5 cron, weekdays, once a routine's deadline (Mountain time) has passed with no
+// heartbeat today, ONE alert goes to the private Executive Alerts Chat space. This is not a
+// JOB: it never dispatches a workflow, and it runs in waitUntil inside try/catch so it cannot
+// delay or break the SMS responder. Needs: KV binding HEARTBEATS, secrets HEARTBEAT_KEY and
+// EXEC_ALERTS_WEBHOOK (never in the repo). Missing any of them -> the check does nothing.
+const CHECKS = [
+  { name: "board-0530", label: "5:30 board refresh", dueMt: "06:00", fallback: "Rahaf's Doc may show yesterday's board; check the board artifact before 9:00 CT." },
+  { name: "doc-0615", label: "6:15 Rahaf Doc rebuild", dueMt: "06:40", fallback: "Run the 'Offer board -> Google Doc daily copy' routine by hand, or tell Rahaf to use the board." },
+  { name: "brief-0630", label: "6:30 executive brief", dueMt: "07:00", fallback: "Open the decisions artifact directly; the 7:30 run rebuilds the brief." },
+  { name: "doc-0720", label: "7:20 Rahaf Doc re-sync", dueMt: "07:40", fallback: "Don't send the 7:30 draft until Rahaf's Doc shows today's time." },
+  { name: "priorities-0730", label: "7:30 Rahaf priorities draft", dueMt: "08:00", fallback: "Write Rahaf's priorities by hand from her Doc's action queue." },
+];
+const CHECK_WINDOW_MIN = 180;  // stop checking 3 h after the deadline
+
+function mountainNow(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Denver", hour12: false,
+    year: "numeric", month: "2-digit", day: "2-digit", weekday: "short", hour: "2-digit", minute: "2-digit",
+  }).formatToParts(date);
+  const get = (t) => parts.find((p) => p.type === t)?.value;
+  return { date: `${get("year")}-${get("month")}-${get("day")}`, weekday: get("weekday"),
+    hour: Number(get("hour")) % 24, minute: Number(get("minute")) };
+}
+
+async function chatAlert(env, text) {
+  try {
+    await fetch(env.EXEC_ALERTS_WEBHOOK, { method: "POST", headers: { "Content-Type": "application/json; charset=UTF-8" }, body: JSON.stringify({ text }) });
+  } catch (_) { /* best-effort */ }
+}
+
+async function runChecks(env, when) {
+  if (!env.HEARTBEATS || !env.EXEC_ALERTS_WEBHOOK) return;
+  const mt = mountainNow(when);
+  if (!WEEKDAYS.has(mt.weekday)) return;
+  const mins = mt.hour * 60 + mt.minute;
+  for (const c of CHECKS) {
+    const [h, m] = c.dueMt.split(":").map(Number);
+    const due = h * 60 + m;
+    if (mins < due || mins >= due + CHECK_WINDOW_MIN) continue;
+    if (await env.HEARTBEATS.get(`hb:${c.name}:${mt.date}`)) continue;
+    const sentKey = `alert:${c.name}:${mt.date}`;
+    if (await env.HEARTBEATS.get(sentKey)) continue;
+    await env.HEARTBEATS.put(sentKey, new Date().toISOString(), { expirationTtl: 3 * 86400 });
+    await chatAlert(env, `Bluetail alert: the ${c.label} did not report done by ${c.dueMt} MT (${mt.date}). Fallback: ${c.fallback}`);
+  }
+}
+
 export default {
   async scheduled(event, env, ctx) {
+    if (event.cron === INTERVAL_CRON) {
+      ctx.waitUntil(runChecks(env, new Date(event.scheduledTime)).catch((e) => console.error(`checks failed: ${e && e.message ? e.message : e}`)));
+    }
     const now = centralNow(new Date(event.scheduledTime));
     // The */5 interval cron also fires at each slot's minute (:50, :30, :15), so each cron
     // only starts its own kind of job; without this every slot job was dispatched twice
@@ -140,6 +192,16 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const now = centralNow();
+    // POST /heartbeat/<name> -> a morning routine reports done; header X-Heartbeat-Key must match
+    // the HEARTBEAT_KEY secret (separate from DISPATCH_KEY: it can only record heartbeats).
+    if (request.method === "POST" && url.pathname.startsWith("/heartbeat/")) {
+      const name = url.pathname.slice(11);
+      if (!env.HEARTBEAT_KEY || request.headers.get("X-Heartbeat-Key") !== env.HEARTBEAT_KEY) return new Response("forbidden", { status: 403 });
+      if (!CHECKS.some((c) => c.name === name)) return new Response("unknown routine", { status: 400 });
+      if (!env.HEARTBEATS) return new Response("no KV binding", { status: 503 });
+      await env.HEARTBEATS.put(`hb:${name}:${mountainNow().date}`, new Date().toISOString(), { expirationTtl: 3 * 86400 });
+      return new Response(`ok ${name}`);
+    }
     if (request.method === "POST" && url.pathname.startsWith("/run/")) {
       const mode = url.pathname.slice(5);
       if (!env.DISPATCH_KEY || request.headers.get("X-Dispatch-Key") !== env.DISPATCH_KEY) return new Response("forbidden", { status: 403 });
@@ -149,7 +211,8 @@ export default {
       return new Response(r.ok ? `dispatched ${mode}` : `failed HTTP ${r.status} ${r.body}`, { status: r.ok ? 200 : 502 });
     }
     const due = jobsForNow(now).map((j) => j.mode);
-    return new Response(JSON.stringify({ central: now, due_now: due, skip_today: SKIP_DATES[now.date] || null, skip_dates: SKIP_DATES, jobs: JOBS, token_set: Boolean(env.GITHUB_TOKEN) }, null, 2),
+    return new Response(JSON.stringify({ central: now, due_now: due, skip_today: SKIP_DATES[now.date] || null, skip_dates: SKIP_DATES, jobs: JOBS, token_set: Boolean(env.GITHUB_TOKEN),
+      alerts: { kv: Boolean(env.HEARTBEATS), webhook_set: Boolean(env.EXEC_ALERTS_WEBHOOK), heartbeat_key_set: Boolean(env.HEARTBEAT_KEY), checks: CHECKS.map((c) => `${c.name} due ${c.dueMt} MT`) } }, null, 2),
       { headers: { "Content-Type": "application/json" } });
   },
 };

@@ -35,5 +35,13 @@ crons = [
   "0 0,23 * * THU,FRI,SAT",  # 18:00 Central: weekly-topup Fridays (Fri 18:00 CST = Sat 00:00 UTC) + holiday-drip-pause Wed 2026-11-25 (= Thu 00:00 UTC)
 ]                      # 5 of 5 free-plan cron triggers used
 
+# Morning-routine watchdog (2026-12-05): heartbeats from the cloud routines, alert-once flags.
+# Secrets for it (never in the repo): HEARTBEAT_KEY, EXEC_ALERTS_WEBHOOK (Google Chat incoming webhook).
+# DISABLED until both secrets are set AND the receipt + missed-heartbeat test passes;
+# without them the check is a no-op. See docs/claude/pm-text-automation.md.
+[[kv_namespaces]]
+binding = "HEARTBEATS"
+id = "8a13b22b66394a4baf7285c38da54cc7"
+
 [observability]
 enabled = true
