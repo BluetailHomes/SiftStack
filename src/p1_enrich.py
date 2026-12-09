@@ -332,6 +332,17 @@ def write_owner(api: Sift, o: dict, scores: dict, adds: list, log: dict) -> bool
 
 
 # ----------------------------------------------------------------- run
+def public_log(text: str) -> str:
+    """Report text for the public Actions log: owner names removed, counts kept."""
+    out = []
+    for ln in text.split("\n"):
+        if ln.startswith("Failed: "):
+            ln = f"Failed: {len(ln[8:].split(', '))} owner(s) (names in Slack)"
+        ln = re.sub(r", e\.g\. .*$", " (names in Slack)", ln) if ln.startswith("Not traced") else ln
+        out.append(ln)
+    return "\n".join(out)
+
+
 def report(p: dict, res: dict | None, live: bool, max_trace: int, max_score: int) -> str:
     c, owners = p["counts"], p["owners"]
     trace = [o for o in owners if o["trace"]]
@@ -473,12 +484,13 @@ def main() -> int:
                       BACKUP_DIR / f"p1_enrich_write_{today}.json", args.tracerfy_queue)
         except RuntimeError as e:
             msg = f"P1 enrich stopped, nothing written to DataSift: {e}"
-            print(msg)
+            # Exception text can quote an API error body (names, addresses): public log gets the type only.
+            print(f"P1 enrich stopped, nothing written to DataSift: {type(e).__name__} (details in Slack)")
             if args.slack:
                 _slack(msg)
             return 1
     text = report(p, res, args.live, args.max_trace, args.max_score)
-    print(text)
+    print(public_log(text))  # the Actions log is public: no owner names there; Slack keeps the detail
     if args.slack:
         _slack(text)
     return 1 if res and res["failed"] else 0

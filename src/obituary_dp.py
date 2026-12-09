@@ -496,6 +496,17 @@ def write_all(api: Sift, pack: dict, args, today: dt.date, log_path, pack_path, 
     return res
 
 
+def public_log(text: str) -> str:
+    """Report text for the public Actions log: per-record lines (name, street, obituary date) become a count."""
+    lines = text.split("\n")
+    rec = [ln for ln in lines if ln.startswith("  - ")]
+    out = [ln for ln in lines if not ln.startswith("  - ")]
+    out = [f"Failed: {len(ln[8:].split('; '))} record(s) (names in Slack)" if ln.startswith("Failed: ") else ln for ln in out]
+    if rec:
+        out.insert(1, f"  ({len(rec)} record line(s) omitted here; see Slack)")
+    return "\n".join(out)
+
+
 def report(p: dict, res: dict | None, args) -> str:
     n = min(len(p["records"]), args.max_records)
     lines = [f"Obituary deep prospecting ({'LIVE' if args.live else 'screen only' if args.screen else 'plan only'}): "
@@ -559,7 +570,7 @@ def main() -> int:
                 return 1
             res = run(api, p["records"], args, today, log_path, STATE_DIR / f"obit_dp_pack_{today}.json")
         text = report(p, res, args)
-    print(text)
+    print(public_log(text))  # the Actions log is public: no names or streets there; Slack keeps the detail
     if args.slack:
         _slack(text)
     return 1 if res and (res["failed"] or res.get("error")) else 0
