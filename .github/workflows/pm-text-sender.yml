@@ -134,6 +134,7 @@ jobs:
           name: am-start-${{ github.run_id }}
           path: output/pm_texts/
           if-no-files-found: ignore
+          retention-days: 1  # security: seller data in artifacts; keep only as long as a job reads it
 
   pm-texts:
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'pm-texts'
@@ -215,6 +216,7 @@ jobs:
           name: pm-texts-${{ github.run_id }}
           path: output/pm_texts/
           if-no-files-found: ignore
+          retention-days: 4  # security: seller data in artifacts; keep only as long as a job reads it (pm-check reads the previous business day)
 
   audit:
     if: >-
@@ -252,6 +254,7 @@ jobs:
           name: audit-${{ github.run_id }}
           path: output/pm_texts/
           if-no-files-found: ignore
+          retention-days: 4  # security: seller data in artifacts; keep only as long as a job reads it
 
   audit-check:
     # Independent of the audit job: did the previous business day's audit run AND post?

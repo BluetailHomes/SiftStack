@@ -209,3 +209,4 @@ jobs:
             output/pm_texts/obit_age_tags_plan_*
             output/account_backups/obit_age_tags_*
           if-no-files-found: ignore
+          retention-days: 4  # security: seller data in artifacts; keep only as long as a job reads it

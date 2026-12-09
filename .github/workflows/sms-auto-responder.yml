@@ -121,4 +121,4 @@ jobs:
         with:
           name: responder-run-${{ github.run_id }}
           path: output/auto_responder/
-          retention-days: 14
+          retention-days: 1  # security: seller data in artifacts; keep only as long as a job reads it
