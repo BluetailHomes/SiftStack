@@ -207,6 +207,21 @@ def load_rules() -> str:
     return RULES_PATH.read_text(encoding="utf-8")
 
 
+def last4(n: str | None) -> str:
+    """'…1234' for the PUBLIC workflow log (public repo): never a full phone number there."""
+    d = digits(n)
+    return "…" + (d[-4:] if d else "????")
+
+
+def log_line(r: dict) -> str:
+    """One line per inbound text for the PUBLIC workflow log. No street address, no message text, no
+    suggested reply and only the last 4 digits of the number; the property uuid identifies the record."""
+    c = r.get("classification") or {}
+    return "%s | property %s | from %s | %s%s" % (
+        r.get("ts"), r.get("property") or "-", last4(r.get("from")),
+        c.get("category", r.get("why")), " [HUMAN]" if c.get("needs_human") else "")
+
+
 def digits(n: str | None) -> str:
     return re.sub(r"\D", "", n or "")[-10:]
 
@@ -281,14 +296,14 @@ def add_number_dnc_if_stop(ds: DataSift, owner: dict, number: str, out: dict) ->
     if any(digits(p.get("number")) == number for p in owner.get("phones") or []):
         return mark_number_dnc_if_stop(ds, owner, number, out)
     if not owner.get("uuid"):
-        return f"DNC: could not add {number}, mark it by hand"
+        return f"DNC: could not add {number[-4:]}, mark it by hand"
     try:
         ok = ds.set_phone_status(owner["uuid"], {"number": number}, "CORRECT_DNC")
     except Exception as e:  # noqa: BLE001
-        log.warning("DNC add failed for %s: %s", number, e)
+        log.warning("DNC add failed for %s: %s", last4(number), e)
         ok = False
-    return (f"DNC: added {number} to the owner as CORRECT_DNC" if ok
-            else f"DNC: FAILED to add {number} as CORRECT_DNC, mark it by hand")
+    return (f"DNC: added {number[-4:]} to the owner as CORRECT_DNC" if ok
+            else f"DNC: FAILED to add {number[-4:]} as CORRECT_DNC, mark it by hand")
 
 
 def flag_unmatched(sms: dict, ts: str, info: dict, dry_run: bool) -> bool:
@@ -551,7 +566,7 @@ def mark_number_dnc_if_stop(ds: DataSift, owner: dict, number: str, out: dict) -
         return ""
     ph = next((p for p in owner.get("phones") or [] if digits(p.get("number")) == number), None)
     if not ph or not owner.get("uuid"):
-        return f"DNC: {number} is not on this record's phone list, mark it by hand"
+        return f"DNC: {number[-4:]} is not on this record's phone list, mark it by hand"
     old = ph.get("status") or "UNKNOWN"
     if old in DNC_STATUSES:
         return ""
@@ -559,10 +574,10 @@ def mark_number_dnc_if_stop(ds: DataSift, owner: dict, number: str, out: dict) -
     try:
         ok = ds.set_phone_status(owner["uuid"], ph, new)
     except Exception as e:  # noqa: BLE001
-        log.warning("DNC write failed for %s: %s", number, e)
+        log.warning("DNC write failed for %s: %s", last4(number), e)
         ok = False
-    log.info("%s %s %s -> %s", "marked" if ok else "FAILED to mark", number, old, new)
-    return f"DNC: phone {number[-4:]} {old} -> {new}" if ok else f"DNC: FAILED to mark {number} {new}, mark it by hand"
+    log.info("%s %s %s -> %s", "marked" if ok else "FAILED to mark", last4(number), old, new)
+    return f"DNC: phone {number[-4:]} {old} -> {new}" if ok else f"DNC: FAILED to mark {number[-4:]} {new}, mark it by hand"
 
 
 SWAP_CATEGORIES = {"wrong_number", "not_owner"}
@@ -616,9 +631,9 @@ def swap_drip(ds: DataSift, prop_uuid: str, drips: list[dict], owner: dict, numb
         try:
             ok = ds.set_phone_status(owner["uuid"], ph, "WRONG")
         except Exception as e:  # noqa: BLE001
-            log.warning("WRONG mark failed for %s: %s", number, e)
+            log.warning("WRONG mark failed for %s: %s", last4(number), e)
             ok = False
-        mark = f"Phone {number[-4:]} -> WRONG. " if ok else f"FAILED to mark {number} WRONG, mark it by hand. "
+        mark = f"Phone {number[-4:]} -> WRONG. " if ok else f"FAILED to mark {number[-4:]} WRONG, mark it by hand. "
     try:
         res = drip_swap.handle(pts.Sift(ds.key), prop_uuid, drips, f"replied {cat.replace('_', ' ')}",
                                wrong=number, slack=False, note=False)
@@ -657,9 +672,7 @@ def main() -> int:
             log.exception("failed on event %s: %s", ev.get("id"), e)
             r = {"ts": ev["timestamp"], "action": "error", "why": str(e)[:200]}
         results.append(r)
-        c = r.get("classification") or {}
-        log.info("%s | %s | %s | %s%s | %s", r.get("ts"), r.get("street"), (r.get("text") or "")[:60],
-                 c.get("category", r.get("why")), " [HUMAN]" if c.get("needs_human") else "", (c.get("reply") or "")[:80])
+        log.info("%s", log_line(r))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d_%H%M%S")
     (OUT_DIR / f"run_{stamp}.json").write_text(json.dumps(results, indent=1), encoding="utf-8")

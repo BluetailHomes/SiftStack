@@ -89,7 +89,7 @@ def test_stop_adds_new_number_as_correct_dnc():
     ds.set_phone_status.return_value = True
     line = r.add_number_dnc_if_stop(ds, _owner(), "9135550000", {"category": "stop"})
     ds.set_phone_status.assert_called_once_with("o1", {"number": "9135550000"}, "CORRECT_DNC")
-    assert "added 9135550000" in line
+    assert "added 0000" in line and "9135550000" not in line
 
 
 def test_stop_from_number_already_on_owner_marks_it():
