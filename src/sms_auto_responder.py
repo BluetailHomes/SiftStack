@@ -74,6 +74,85 @@ def is_opt_out_keyword(text: str) -> bool:
     """True when the whole message is one opt-out keyword (case, punctuation and spacing ignored)."""
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", "", text or "")).strip().lower() in OPT_OUT_KEYWORDS
 
+
+# Opt-out said in words, anywhere in the message (f5 fix a, 2026-12-02): "Stop texting me" is an
+# opt-out, not pushback. Text-focused on purpose: "don't call me, text me" is text_only, not a DNC.
+_OPT_OUT_PHRASE = re.compile(
+    r"\bstop (?:texting|txting|messaging|contacting|sending|bothering|harass\w*)\b"
+    r"|\b(?:don'?t|do not|never|quit|no more) (?:text\w*|messag\w*|contact\w*)\b(?! me (?:instead|only))"
+    r"|\bremove (?:me|my (?:number|name|info)|this number)\b"
+    r"|\btake (?:me|my number|this number|my name) off\b"
+    r"|\blose (?:my|this) number\b|\bunsubscribe\b|\bopt (?:me )?out\b|\bno more (?:texts|messages)\b"
+    r"|\bleave me alone\b"
+    # G3 (f3/f5 12-02, from Ty's list): "stop it", "stop calling", "no more calls", a sentence ending in Stop
+    r"|\bstop it\b|\bstop calling\b|\bno more calls\b"
+    r"|(?:^|[.!?,;:]\s*)stop[\s.!]*$")
+
+
+def is_opt_out_request(text: str) -> bool:
+    """A bare opt-out keyword, or an opt-out phrase anywhere in the message."""
+    t = re.sub(r"\s+", " ", (text or "").replace("’", "'")).lower()
+    return is_opt_out_keyword(text) or bool(_OPT_OUT_PHRASE.search(t))
+
+
+# Cease-and-desist / legal-threat wording (suppression policy item 4, 2026-12-02): suppressed across
+# every number and the owner, never answered, always escalated. "My attorney is handling the estate"
+# is NOT a C&D (probate context), so attorney/lawyer only counts with a threat verb.
+_CEASE_DESIST = re.compile(
+    r"\bcease (?:and|&) desist\b|\bcease and desist\b|\btcpa\b|\blaw ?suit\b|\bi(?:'ll| will) sue\b"
+    r"|\bsue you\b|\b(?:my|an?) (?:attorney|lawyer) (?:will|is going to|'ll)\b|\breport(?:ing)? you to\b"
+    r"|\blegal action\b|\bharassment\b")
+
+
+def is_cease_and_desist(text: str) -> bool:
+    return bool(_CEASE_DESIST.search(re.sub(r"\s+", " ", (text or "").replace("’", "'")).lower()))
+
+
+def apply_cease_and_desist(out: dict, text: str) -> dict:
+    """A C&D overrides any category: stop, no reply, DNC, human escalation, flagged for the registry."""
+    if not is_cease_and_desist(text):
+        return out
+    out = dict(out or {})
+    out.update(category="stop", reply="", phone_status="DNC", property_status="Not Interested",
+               needs_human=True, cease_and_desist=True,
+               reason="cease-and-desist / legal wording; comprehensive suppression, escalate. "
+                      + (out.get("reason") or ""))
+    return out
+
+
+def opt_out_scope(out: dict, prior_status: str | None, matched: bool) -> str | None:
+    """Policy 2026-12-02 label for an opt-out (None if the reply isn't one):
+    cease_and_desist  -> owner + every number, escalate
+    wrong_number      -> recipient said not-owner/wrong number: that number only, owner stays eligible
+    confirmed_owner   -> STOP from a record-matched number already marked CORRECT: owner, all numbers
+    unconfirmed       -> any other STOP: that number + owner paused pending review (register line 80)"""
+    if out.get("cease_and_desist"):
+        return "cease_and_desist"
+    if out.get("category") != "stop" and not out.get("opt_out"):
+        return None
+    if out.get("category") in SWAP_CATEGORIES:
+        return "wrong_number"
+    if (prior_status or "").upper() == "CORRECT" and not matched:
+        return "confirmed_owner"
+    return "unconfirmed"
+
+
+def apply_opt_out(out: dict, text: str) -> dict:
+    """Whatever the classifier said, an opt-out request is honored. A not-owner / wrong-number reply
+    that also opts out keeps its category (so the drip swap still runs) but is flagged opt_out, which
+    makes the number WRONG_DNC (f5 fix b). Anything else becomes a stop."""
+    out = apply_cease_and_desist(out, text)
+    if not out or not is_opt_out_request(text) or out.get("category") == "stop":
+        return out
+    out = dict(out)
+    if out.get("category") in ("not_owner", "wrong_number"):
+        out["opt_out"] = True
+    else:
+        out["reason"] = f"opt-out wording overrides {out.get('category')}; " + out.get("reason", "")
+        out.update(category="stop", reply="", needs_human=False, property_status="Not Interested")
+    out["phone_status"] = "DNC"
+    return out
+
 # Drip stop (stop_drip_if_needed): any reply from the dripped primary phone, or a STOP from any
 # number, pulls the record from its running drip. Applied even in draft mode: removing a record
 # from a drip is bookkeeping, not a reply. Added 2026-10-21 for stop-type categories after a
@@ -221,6 +300,73 @@ def log_line(r: dict) -> str:
         r.get("ts"), r.get("property") or "-", last4(r.get("from")),
         c.get("category", r.get("why")), " [HUMAN]" if c.get("needs_human") else "")
 
+# Metro the seller hears in "a small local team here in [area]" (2026-12-02): the old reply said
+# Kansas City to every owner, which is untrue for St. Louis, Springfield and OK records.
+AREA_BY_COUNTY = {
+    ("MO", "jackson"): "Kansas City", ("MO", "clay"): "Kansas City", ("MO", "platte"): "Kansas City",
+    ("MO", "cass"): "Kansas City", ("KS", "johnson"): "Kansas City", ("KS", "wyandotte"): "Kansas City",
+    ("MO", "st. louis"): "St. Louis", ("MO", "st louis"): "St. Louis", ("MO", "st. louis city"): "St. Louis",
+    ("MO", "st louis city"): "St. Louis", ("MO", "greene"): "Springfield",
+    ("OK", "oklahoma"): "Oklahoma City", ("OK", "tulsa"): "Tulsa",
+    ("NM", "bernalillo"): "Albuquerque", ("NM", "sandoval"): "Albuquerque",
+}
+
+
+def market_area(addr: dict) -> str:
+    """Metro name for the reply's [area]; falls back to the record's city."""
+    county = (addr.get("county") or "").lower().replace(" county", "").strip()
+    return AREA_BY_COUNTY.get(((addr.get("state") or "").upper(), county)) or (addr.get("city") or "").strip()
+
+
+def inbound_fingerprint(ev: dict) -> str:
+    """Identity of one inbound text, independent of which record the feed hangs it on (2026-12-02).
+    DataSift can log the same reply twice, once per record the number sits on (11725 Troost and an
+    address-less ghost record drew 9 double drafts, 11-18 to 11-23). Keyed on sender, our line,
+    body and second, so two different people texting about one property (probate families) never
+    collapse into one."""
+    sms = (ev.get("payload") or {}).get("sms") or {}
+    body = " ".join((sms.get("message") or "").split()).lower()
+    return "|".join([digits(sms.get("origin_number")), digits(sms.get("destination_number")),
+                     ev.get("timestamp", "")[:19], body])
+
+
+# Same sender, same line, same words within this many seconds = the phone sent it twice
+# (2422 Park, 24 s apart on 11-24). A later repeat is a new message and gets its own draft.
+RESEND_SECONDS = 120
+SEEN_KEEP_HOURS = 72
+
+
+def load_seen(path: Path | None) -> dict:
+    if not path or not path.exists():
+        return {}
+    try:
+        seen = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    cut = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=SEEN_KEEP_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
+    return {k: v for k, v in seen.items() if (v.get("ts") or "") >= cut}
+
+
+def duplicate_of(ev: dict, seen: dict) -> str | None:
+    """The fingerprint this event duplicates (exact, or a resend within RESEND_SECONDS), else None."""
+    fp = inbound_fingerprint(ev)
+    if fp in seen:
+        return fp
+    sender, line, ts, body = fp.split("|", 3)
+    try:
+        at = dt.datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    for k in seen:
+        s2, l2, t2, b2 = k.split("|", 3)
+        if (s2, l2, b2) == (sender, line, body) and body:
+            try:
+                if abs((dt.datetime.strptime(t2, "%Y-%m-%d %H:%M:%S") - at).total_seconds()) <= RESEND_SECONDS:
+                    return k
+            except ValueError:
+                continue
+    return None
+
 
 def digits(n: str | None) -> str:
     return re.sub(r"\D", "", n or "")[-10:]
@@ -290,20 +436,21 @@ def match_by_line(ds: DataSift, sms: dict, ts: str) -> tuple[dict | None, dict]:
 
 def add_number_dnc_if_stop(ds: DataSift, owner: dict, number: str, out: dict) -> str:
     """STOP from a number not on the record (a line-matched reply): add that number to the owner as
-    CORRECT_DNC. Only that number is touched. Returns a one-line summary, or "" if not a STOP."""
+    DNC (scope unconfirmed) or WRONG_DNC. Only that number is touched. Returns a one-line summary, or "" if not a STOP."""
     if out.get("category") != "stop":
         return ""
     if any(digits(p.get("number")) == number for p in owner.get("phones") or []):
-        return mark_number_dnc_if_stop(ds, owner, number, out)
+        return mark_number_dnc_if_stop(ds, owner, number, out, matched=True)
     if not owner.get("uuid"):
         return f"DNC: could not add {number[-4:]}, mark it by hand"
+    new = dnc_status_for(out, None, matched=True)
     try:
-        ok = ds.set_phone_status(owner["uuid"], {"number": number}, "CORRECT_DNC")
+        ok = ds.set_phone_status(owner["uuid"], {"number": number}, new)
     except Exception as e:  # noqa: BLE001
         log.warning("DNC add failed for %s: %s", last4(number), e)
         ok = False
-    return (f"DNC: added {number[-4:]} to the owner as CORRECT_DNC" if ok
-            else f"DNC: FAILED to add {number[-4:]} as CORRECT_DNC, mark it by hand")
+    return (f"DNC: added {number[-4:]} to the owner as {new}" if ok
+            else f"DNC: FAILED to add {number[-4:]} as {new}, mark it by hand")
 
 
 def flag_unmatched(sms: dict, ts: str, info: dict, dry_run: bool) -> bool:
@@ -348,9 +495,10 @@ def already_handled(ds: DataSift, prop_uuid: str, sms_uuid: str) -> tuple[bool, 
     return this, today_any
 
 
-SYSTEM = """You classify an inbound text from a property owner for a small Kansas City real-estate team and
+SYSTEM = """You classify an inbound text from a property owner for a small local real-estate team and
 draft the reply, following the rulebook exactly. The seller-facing name is Britney. Output JSON only:
-{"category": <one of the rulebook ids>, "reply": <the rulebook reply with [address] and [first name] filled in,
+{"category": <one of the rulebook ids>, "reply": <the rulebook reply with [address], [first name] and [area]
+ (record.area, never another city) filled in,
  or "" if the rulebook says none>, "phone_status": "leave"|"CORRECT"|"WRONG"|"DNC",
  "property_status": "leave"|"Not Interested"|"New Lead"|"Exhausted", "note": <short note for the record or "">,
  "needs_human": true|false, "confidence": 0.0-1.0, "reason": <one sentence>}
@@ -403,7 +551,24 @@ def _ask(prompt: str, model: str) -> dict | None:
     return None
 
 
-def classify(rules: str, ctx: dict, model: str) -> dict | None:
+def classifier_failed(text: str) -> dict:
+    """G2 (f3/f5 12-02): the model failed twice. Never a silent return: a human is flagged in Google Chat,
+    and opt-out wording is still honored (stop + DNC). The model runs first on phrases on purpose, so a
+    not-owner who also says "stop texting me" keeps wrong_number + opt_out (f5 fix b) when it works."""
+    if is_cease_and_desist(text):
+        return apply_cease_and_desist({"confidence": 0.0, "note": "", "classifier_failed": True}, text)
+    if is_opt_out_request(text):
+        return {"category": "stop", "reply": "", "phone_status": "DNC", "property_status": "Not Interested",
+                "note": "", "needs_human": True, "confidence": 0.0, "classifier_failed": True,
+                "reason": "classifier failed; opt-out wording honored without it (check if wrong number)"}
+    return {"category": "unclear", "reply": "", "phone_status": "leave", "property_status": "leave",
+            "note": "", "needs_human": True, "confidence": 0.0, "classifier_failed": True,
+            "reason": "classifier failed twice; a human must read this reply"}
+
+
+def classify(rules: str, ctx: dict, model: str) -> dict:
+    if is_cease_and_desist(ctx["inbound_text"]):
+        return apply_cease_and_desist({"confidence": 1.0, "note": ""}, ctx["inbound_text"])
     if is_opt_out_keyword(ctx["inbound_text"]):
         return {"category": "stop", "reply": "", "phone_status": "DNC", "property_status": "Not Interested",
                 "note": "", "needs_human": False, "confidence": 1.0,
@@ -418,7 +583,8 @@ def classify(rules: str, ctx: dict, model: str) -> dict | None:
         log.warning("classifier returned unusable output; retrying once")
         out = _ask(prompt + "\nReturn ONLY the JSON object, no prose, no line breaks inside strings.", model)
     if not out or out.get("category") not in ALL_CATEGORIES:
-        return None
+        return classifier_failed(ctx["inbound_text"])
+    out = apply_opt_out(out, ctx["inbound_text"])
     if re.search(r"\$\s?\d", out.get("reply") or ""):
         out["reply"], out["needs_human"], out["category"] = "", True, "unclear"
     if out["category"] in CATEGORIES_HUMAN:
@@ -486,6 +652,7 @@ def handle(ds: DataSift, rules: str, ev: dict, mode: str, dry_run: bool, model: 
             "inbound_is_primary": digits(own.get("primary_phone")) == inbound_number,
             "inbound_number_note": (f"not on this record; matched by our text to {matched['to']} from the same line"
                                     if matched else ""),
+            "area": market_area(d["address"]),
             "tags": [t for t in d.get("tags", []) if str(t).startswith(("Batch", "SMS Line", "Priority"))],
         },
         "thread": thread, "inbound_number": inbound_number, "inbound_text": sms.get("message") or "",
@@ -536,10 +703,21 @@ def handle(ds: DataSift, rules: str, ev: dict, mode: str, dry_run: bool, model: 
         raise NotImplementedError("auto mode needs the send-SMS call wired; run in draft mode")
     if matched:
         note = note.replace("Owner texted from", f"Matched by line (we texted {matched['to']}); reply came from", 1)
+    prior_status = next((p.get("status") for p in own.get("phones") or []
+                         if digits(p.get("number")) == inbound_number), None)
     dnc_line = (add_number_dnc_if_stop if matched else mark_number_dnc_if_stop)(ds, own, inbound_number, out)
     if dnc_line:
         note += "\n" + dnc_line
         result["dnc"] = dnc_line
+    reg_line = record_suppression(out, number=inbound_number, owner_uuid=own.get("uuid") or owner_uuid,
+                                  property_uuid=pu, prior_status=prior_status, matched=bool(matched),
+                                  quote=ctx["inbound_text"], event_id=sms.get("uuid") or ev.get("uuid", ""))
+    if reg_line:
+        result["suppression"] = reg_line
+    scope = opt_out_scope(out, prior_status, bool(matched))
+    if scope:
+        result["opt_out_scope"] = scope
+        note += f"\nOpt-out scope: {scope}" + (" (owner paused pending review)" if scope == "unconfirmed" else "")
     drip_line = stop_drip_if_needed(ds, pu, out, ctx["record"]["inbound_is_primary"], own, inbound_number, d)
     if drip_line:
         note += "\n" + drip_line
@@ -554,15 +732,119 @@ def handle(ds: DataSift, rules: str, ev: dict, mode: str, dry_run: bool, model: 
     return result
 
 
-DNC_STATUSES = {"CORRECT_DNC", "WRONG_DNC"}
+DNC_STATUSES = {"CORRECT_DNC", "WRONG_DNC", "DNC"}
 
 
-def mark_number_dnc_if_stop(ds: DataSift, owner: dict, number: str, out: dict) -> str:
+def registry_on() -> bool:
+    """f5's master suppression registry (src/suppression.py) is local-only until its Actions storage
+    and SUPPRESSION_KEY are decided, so the responder only writes to it when SUPPRESSION_REGISTRY is
+    "true" and the key is set. The DataSift phone-status write above stays the live behavior."""
+    return os.environ.get("SUPPRESSION_REGISTRY", "").lower() == "true" and bool(os.environ.get("SUPPRESSION_KEY"))
+
+
+def suppression_class(out: dict, prior_status: str | None, matched: bool) -> str | None:
+    """Which registry class a classified reply belongs to (f5's classes, 2026-12-02):
+    an opt-out from the owner's own confirmed number (status CORRECT, record-matched) -> owner_opt_out;
+    any other opt-out, including not-owner + quit -> number_opt_out; wrong number / not owner ->
+    wrong_number (owner-scoped); owner not selling -> not_interested (campaign stop)."""
+    cat = out.get("category")
+    scope = opt_out_scope(out, prior_status, matched)
+    if scope:
+        return "owner_opt_out" if scope in ("confirmed_owner", "cease_and_desist") else "number_opt_out"
+    if cat in SWAP_CATEGORIES:
+        return "wrong_number"
+    if cat == "owner_not_selling":
+        return "not_interested"
+    return None
+
+
+def record_suppression(out: dict, *, number: str, owner_uuid: str | None, property_uuid: str,
+                       prior_status: str | None, matched: bool, quote: str, event_id: str,
+                       registry=None) -> str:
+    """Write the reply to f5's registry (one writer). Never talks to smrtPhone. "" = nothing recorded."""
+    cls = suppression_class(out, prior_status, matched)
+    if not cls or (registry is None and not registry_on()):
+        return ""
+    try:
+        if registry is None:
+            from suppression import Registry
+            registry = Registry()
+        scope = opt_out_scope(out, prior_status, matched)
+        kw = dict(reason=(quote or out.get("category") or "")[:80], source="sms_inbound",
+                  recorded_by="4c", evidence=[f"event:{event_id}"] if event_id else [])
+        if scope == "cease_and_desist":
+            kw["flags"] = ["cease_and_desist"] + (["litigator"] if out.get("litigator") else [])
+        extra = ""
+        if scope == "cease_and_desist":
+            # policy item 4: comprehensive. Owner (all numbers) + this number on any other record.
+            e = registry.record("owner_opt_out", number=number, owner_uuid=owner_uuid,
+                                property_uuid=property_uuid, **kw)
+            n = registry.record("number_opt_out", number=number, **kw)
+            extra = f" + number_opt_out {n['id']} (C&D, escalate)"
+        elif cls == "number_opt_out":
+            e = registry.record(cls, number=number, **kw)
+            if out.get("category") in SWAP_CATEGORIES:
+                # policy item 1: a wrong-party STOP opts out that number only; wrong_number is
+                # owner-scoped bookkeeping, so the owner stays eligible on other numbers.
+                w = registry.record("wrong_number", number=number, owner_uuid=owner_uuid,
+                                    property_uuid=property_uuid, **kw)
+                extra = f" + wrong_number {w['id']}"
+            elif scope == "unconfirmed":
+                # policy item 3: number_opt_out + owner_review_hold (f5 73a10e6). check() blocks the
+                # owner on every number while the hold is active; a named reviewer releases it.
+                if owner_uuid or property_uuid:
+                    h = registry.record("owner_review_hold", owner_uuid=owner_uuid,
+                                        property_uuid=property_uuid, **kw)
+                    extra = f" + owner_review_hold {h['id']} (owner paused pending review)"
+                else:
+                    extra = " + OWNER HOLD NOT RECORDED (no owner/property id), review by hand"
+        elif cls == "not_interested":
+            e = registry.record(cls, property_uuid=property_uuid, owner_uuid=owner_uuid, **kw)
+        else:
+            e = registry.record(cls, number=number, owner_uuid=owner_uuid, property_uuid=property_uuid, **kw)
+        registry.save()
+    except Exception as e:  # noqa: BLE001
+        log.warning("suppression registry write failed (%s): %s", cls, e)
+        return f"Suppression: registry write FAILED ({cls})"
+    return f"Suppression: {cls} {e['id']}{extra}"
+
+
+def suppression_check(number: str, *, owner_uuid: str | None, property_uuid: str | None,
+                      campaign: str | None = None, registry=None):
+    """Ask the registry before any send or courtesy text. None when the registry is off.
+    Fails safe (f5 policy 2026-12-02): if the registry can't load or check() raises, the answer is a
+    hard block whose reason names the error, so the caller stops the send and surfaces it."""
+    if registry is None and not registry_on():
+        return None
+    try:
+        if registry is None:
+            from suppression import Registry
+            registry = Registry()
+        return registry.check(number, owner_uuid=owner_uuid, property_uuid=property_uuid, campaign=campaign)
+    except Exception as e:  # noqa: BLE001
+        from suppression import Decision
+        log.error("suppression check failed, blocking: %s", e)
+        return Decision(True, "hard", f"registry error, blocked: {type(e).__name__}: {e}")
+
+
+def dnc_status_for(out: dict, old: str | None, matched: bool) -> str:
+    """DataSift phone status for an opt-out (f5 policy 2026-12-02): WRONG_DNC when the number was
+    already Wrong/Dead or the reply says wrong number / not the owner; CORRECT_DNC only when the
+    owner is confirmed (scope confirmed_owner); plain DNC otherwise (unconfirmed STOP, and C&D from
+    a number we never confirmed), so we never assert ownership we don't know."""
+    if (old or "") in ("WRONG", "DEAD") or out.get("category") in SWAP_CATEGORIES:
+        return "WRONG_DNC"
+    if opt_out_scope(out, old, matched) == "confirmed_owner":
+        return "CORRECT_DNC"
+    return "DNC"
+
+
+def mark_number_dnc_if_stop(ds: DataSift, owner: dict, number: str, out: dict, matched: bool = False) -> str:
     """On a STOP, mark just the texting number DNC (applied even in draft mode, like the drip stop):
-    WRONG_DNC if it was already marked Wrong/Dead, else CORRECT_DNC. Other phones, the record status,
+    status from dnc_status_for (WRONG_DNC / CORRECT_DNC / DNC). Other phones, the record status,
     lists and the owner's dnc/opt-out flags are left alone, so the property stays in marketing.
     Returns a one-line summary, or "" if untouched."""
-    if out.get("category") != "stop":
+    if out.get("category") != "stop" and not out.get("opt_out"):
         return ""
     ph = next((p for p in owner.get("phones") or [] if digits(p.get("number")) == number), None)
     if not ph or not owner.get("uuid"):
@@ -570,12 +852,14 @@ def mark_number_dnc_if_stop(ds: DataSift, owner: dict, number: str, out: dict) -
     old = ph.get("status") or "UNKNOWN"
     if old in DNC_STATUSES:
         return ""
-    new = "WRONG_DNC" if old in ("WRONG", "DEAD") else "CORRECT_DNC"
+    new = dnc_status_for(out, old, matched)
     try:
         ok = ds.set_phone_status(owner["uuid"], ph, new)
     except Exception as e:  # noqa: BLE001
         log.warning("DNC write failed for %s: %s", last4(number), e)
         ok = False
+    if ok:
+        ph["status"] = new  # so a later swap_drip in this run sees the DNC and leaves it alone
     log.info("%s %s %s -> %s", "marked" if ok else "FAILED to mark", last4(number), old, new)
     return f"DNC: phone {number[-4:]} {old} -> {new}" if ok else f"DNC: FAILED to mark {number[-4:]} {new}, mark it by hand"
 
@@ -627,7 +911,7 @@ def swap_drip(ds: DataSift, prop_uuid: str, drips: list[dict], owner: dict, numb
     import pm_text_sender as pts
     ph = next((p for p in owner.get("phones") or [] if digits(p.get("number")) == number), None)
     mark = ""
-    if ph and owner.get("uuid") and (ph.get("status") or "") not in ("WRONG", "DEAD", "WRONG_DNC"):
+    if ph and owner.get("uuid") and (ph.get("status") or "") not in {"WRONG", "DEAD"} | DNC_STATUSES:
         try:
             ok = ds.set_phone_status(owner["uuid"], ph, "WRONG")
         except Exception as e:  # noqa: BLE001
@@ -649,6 +933,8 @@ def main() -> int:
     ap.add_argument("--mode", choices=["draft", "auto"], default="draft")
     ap.add_argument("--dry-run", action="store_true", help="classify only; write nothing")
     ap.add_argument("--model", default=os.environ.get("SMS_RESPONDER_MODEL", "claude-sonnet-5-5"))
+    ap.add_argument("--state", type=Path, default=None,
+                    help="JSON of inbound fingerprints already drafted (dedupe across records and polls)")
     ap.add_argument("-v", action="store_true")
     a = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if a.v else logging.INFO, format="%(levelname)s %(message)s")
@@ -663,7 +949,15 @@ def main() -> int:
     events = ds.feed(since)
     log.info("inbound texts since %s: %d", since.strftime("%H:%M UTC"), len(events))
     results = []
+    seen = load_seen(a.state)
     for ev in sorted(events, key=lambda e: e["timestamp"]):
+        dup = duplicate_of(ev, seen)
+        if dup:
+            sms = (ev.get("payload") or {}).get("sms") or {}
+            results.append({"ts": ev["timestamp"], "from": digits(sms.get("origin_number")),
+                            "text": sms.get("message"), "action": "skip", "why": "duplicate inbound",
+                            "duplicate_of": seen[dup].get("property")})
+            continue
         try:
             r = handle(ds, rules, ev, a.mode, a.dry_run, a.model, our_lines)
         except NotImplementedError as e:
@@ -672,10 +966,16 @@ def main() -> int:
             log.exception("failed on event %s: %s", ev.get("id"), e)
             r = {"ts": ev["timestamp"], "action": "error", "why": str(e)[:200]}
         results.append(r)
+        if r.get("action") not in ("error",) and r.get("why") not in ("classifier failed", "message board unreadable"):
+            # Retry-able failures stay unseen so the next poll tries again.
+            seen[inbound_fingerprint(ev)] = {"ts": ev["timestamp"], "property": r.get("property")}
         log.info("%s", log_line(r))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d_%H%M%S")
     (OUT_DIR / f"run_{stamp}.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
+    if a.state and not a.dry_run:
+        a.state.parent.mkdir(parents=True, exist_ok=True)
+        a.state.write_text(json.dumps(seen, indent=0), encoding="utf-8")
     return 0
 
 

@@ -55,8 +55,9 @@ def _owner(status):
                                      {"number": "8165559999", "status": "CORRECT"}]}
 
 
-@pytest.mark.parametrize("old,new", [("UNKNOWN", "CORRECT_DNC"), (None, "CORRECT_DNC"), ("CORRECT", "CORRECT_DNC"),
-                                     ("NO_ANSWER", "CORRECT_DNC"), ("WRONG", "WRONG_DNC"), ("DEAD", "WRONG_DNC")])
+# f5 policy 2026-12-02: CORRECT_DNC only for a confirmed owner; an unconfirmed STOP is plain DNC
+@pytest.mark.parametrize("old,new", [("UNKNOWN", "DNC"), (None, "DNC"), ("CORRECT", "CORRECT_DNC"),
+                                     ("NO_ANSWER", "DNC"), ("WRONG", "WRONG_DNC"), ("DEAD", "WRONG_DNC")])
 def test_stop_marks_only_that_number_dnc(old, new):
     ds = MagicMock()
     ds.set_phone_status.return_value = True
@@ -67,7 +68,7 @@ def test_stop_marks_only_that_number_dnc(old, new):
     assert new in line and "1234" in line
 
 
-@pytest.mark.parametrize("old", ["CORRECT_DNC", "WRONG_DNC"])
+@pytest.mark.parametrize("old", ["CORRECT_DNC", "WRONG_DNC", "DNC"])
 def test_already_dnc_is_skipped(old):
     ds = MagicMock()
     assert r.mark_number_dnc_if_stop(ds, _owner(old), "8165551234", {"category": "stop"}) == ""
