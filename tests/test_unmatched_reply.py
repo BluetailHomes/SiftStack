@@ -1,5 +1,5 @@
 """Unmatched replies (added 2026-10-26): a reply from a number on no DataSift record is matched to a
-property via our recent texts from the same line; STOPs add that number to the owner as CORRECT_DNC;
+property via our recent texts from the same line; STOPs add that number to the owner as DNC (unconfirmed);
 anything unplaceable is flagged once to Slack/Google Chat."""
 import datetime as dt
 import sys
@@ -84,11 +84,11 @@ def _owner():
     return {"uuid": "o1", "phones": [{"number": "(816) 555-1234", "status": "UNKNOWN", "type": "MOBILE"}]}
 
 
-def test_stop_adds_new_number_as_correct_dnc():
+def test_stop_adds_new_number_as_plain_dnc():
     ds = MagicMock()
     ds.set_phone_status.return_value = True
     line = r.add_number_dnc_if_stop(ds, _owner(), "9135550000", {"category": "stop"})
-    ds.set_phone_status.assert_called_once_with("o1", {"number": "9135550000"}, "CORRECT_DNC")
+    ds.set_phone_status.assert_called_once_with("o1", {"number": "9135550000"}, "DNC")
     assert "added 0000" in line and "9135550000" not in line
 
 
@@ -97,7 +97,7 @@ def test_stop_from_number_already_on_owner_marks_it():
     ds.set_phone_status.return_value = True
     r.add_number_dnc_if_stop(ds, _owner(), "8165551234", {"category": "stop"})
     uuid, phone, status = ds.set_phone_status.call_args.args
-    assert (uuid, phone["number"], status) == ("o1", "(816) 555-1234", "CORRECT_DNC")
+    assert (uuid, phone["number"], status) == ("o1", "(816) 555-1234", "DNC")
 
 
 def test_non_stop_adds_nothing():
