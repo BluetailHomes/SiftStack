@@ -1,4 +1,4 @@
-"""End-to-end test: obituary enrichment on 5100 Stokely Ln (known deceased owner)."""
+"""End-to-end test: obituary enrichment on 2370 Bramble Ln (known deceased owner)."""
 
 import os
 import sys
@@ -12,9 +12,9 @@ import config
 from notice_parser import NoticeData
 from obituary_enricher import enrich_obituary_data
 
-# Build a minimal NoticeData matching the 5100 Stokely Ln record
+# Build a minimal NoticeData matching the 2370 Bramble Ln record
 notice = NoticeData(
-    address="5100 Stokely Ln",
+    address="2370 Bramble Ln",
     city="Knoxville",
     state="TN",
     zip="37918",

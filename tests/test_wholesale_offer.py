@@ -25,7 +25,7 @@ V3_NOTES = [
     (uw(187_000, 44_840, 5, 1_600, 1_000, 13_700), 97_970),
     (uw(148_000, 43_750, 4, 1_400, 1_000, 11_272), 65_700),
     (uw(350_000, 15_000, 3, 1_635, 1_100, 24_010), 262_900),
-    (uw(460_000, 169_000, 5, 5_300, 1_100, 30_900), 188_400),   # 505 NE Olympic, v3 pass
+    (uw(460_000, 169_000, 5, 5_300, 1_100, 30_900), 188_400),   # fixture deal, v3 pass
 ]
 
 
@@ -63,7 +63,7 @@ def test_sensitivity_matches_v3_note():
 
 def case(**over):
     c = {
-        "property": {"address": "123 Test St", "city": "Kansas City", "state": "MO", "zip": "64130",
+        "property": {"address": "401 Cottonwood1 St", "city": "Kansas City", "state": "MO", "zip": "64130",
                      "verified": True},
         "seller": {"names": ["Pat Example"], "verified": True},
         "underwriting": uw(204_000, 44_840, 5, 2_856, 1_000, 13_534),

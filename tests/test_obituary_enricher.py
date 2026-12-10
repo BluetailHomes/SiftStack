@@ -18,7 +18,7 @@ from notice_parser import NoticeData
 
 
 def test_simple_name():
-    assert parse_tax_owner_name("WILLIAMS DANIEL H") == ["Daniel H Williams"]
+    assert parse_tax_owner_name("WHITFORD DALE H") == ["Dale H Whitford"]
 
 
 def test_name_no_middle():
@@ -54,10 +54,10 @@ def test_care_of():
 
 def test_joint_owners_same_last():
     """Joint owners with & and same last name."""
-    result = parse_tax_owner_name("WILLIAMS DANIEL H & CHRISTINE C")
+    result = parse_tax_owner_name("WHITFORD DALE H & CHRISTINE C")
     assert len(result) == 2
-    assert result[0] == "Daniel H Williams"
-    assert result[1] == "Christine Williams"
+    assert result[0] == "Dale H Whitford"
+    assert result[1] == "Christine Whitford"
 
 
 def test_joint_owners_different_last():
@@ -102,22 +102,22 @@ def test_dm_executor_first():
 
 def test_dm_spouse_over_children():
     survivors = [
-        {"name": "Mitchell Williams", "relationship": "son"},
-        {"name": "Jane Williams", "relationship": "wife"},
+        {"name": "Mitchell Whitford", "relationship": "son"},
+        {"name": "Jane Whitford", "relationship": "wife"},
     ]
     name, rel = identify_decision_maker(survivors)
-    assert name == "Jane Williams"
+    assert name == "Jane Whitford"
     assert rel == "wife"
 
 
 def test_dm_oldest_child():
     """First listed child when no spouse."""
     survivors = [
-        {"name": "Mitchell Williams", "relationship": "son"},
-        {"name": "Danielle Sykes", "relationship": "daughter"},
+        {"name": "Mitchell Whitford", "relationship": "son"},
+        {"name": "Danielle Sayer", "relationship": "daughter"},
     ]
     name, rel = identify_decision_maker(survivors)
-    assert name == "Mitchell Williams"
+    assert name == "Mitchell Whitford"
     assert rel == "son"
 
 
@@ -137,14 +137,14 @@ def test_dm_empty():
 
 
 def test_dm_stokely_ln_example():
-    """Real data from 5100 Stokely Ln research pack."""
+    """Real data from 2370 Bramble Ln research pack."""
     survivors = [
-        {"name": "Mitchell Keith Williams", "relationship": "son"},
-        {"name": "Danielle Williams Sykes", "relationship": "daughter"},
-        {"name": "Meghan Michelle Williams", "relationship": "daughter"},
+        {"name": "Mitchell Keith Whitford", "relationship": "son"},
+        {"name": "Danielle Whitford Sayer", "relationship": "daughter"},
+        {"name": "Meghan Michelle Whitford", "relationship": "daughter"},
     ]
     name, rel = identify_decision_maker(survivors)
-    assert name == "Mitchell Keith Williams"
+    assert name == "Mitchell Keith Whitford"
     assert rel == "son"
 
 
@@ -371,7 +371,7 @@ def test_extract_jsonld_array_format():
     """JSON-LD as array of objects."""
     html = '''<html><head>
     <script type="application/ld+json">
-    [{"@type": "WebPage"}, {"@type": "NewsArticle", "articleBody": "Mary Johnson, 82, of Maryville, Tennessee, passed away February 10, 2025. She is survived by her son Robert Johnson and daughter Patricia Miller."}]
+    [{"@type": "WebPage"}, {"@type": "NewsArticle", "articleBody": "Mary Johnson, 82, of Maryville, Tennessee, passed away February 10, 2025. She is survived by her son Robert Jameson and daughter Patricia Miller."}]
     </script>
     </head><body></body></html>'''
     text = _extract_structured_text(html, "https://legacy.com/obit")
@@ -382,11 +382,11 @@ def test_extract_jsonld_array_format():
 def test_extract_initial_state():
     """window.__INITIAL_STATE__ extraction for legacy.com old format."""
     html = '''<html><head><script>
-    window.__INITIAL_STATE__ = {"personStore": {"displayText": {"text": "Robert Williams, 65, of Knoxville, Tennessee, went to be with the Lord on March 5, 2025. He is survived by his loving wife Christine Williams; children Daniel and Sarah."}}};</script>
+    window.__INITIAL_STATE__ = {"personStore": {"displayText": {"text": "Robert Whitford, 65, of Knoxville, Tennessee, went to be with the Lord on March 5, 2025. He is survived by his loving wife Christine Whitford; children Daniel and Sarah."}}};</script>
     </head><body></body></html>'''
     text = _extract_structured_text(html, "https://legacy.com/obit")
-    assert "Robert Williams" in text
-    assert "Christine Williams" in text
+    assert "Robert Whitford" in text
+    assert "Christine Whitford" in text
 
 
 def test_extract_short_text_rejected():

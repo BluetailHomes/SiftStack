@@ -7,7 +7,7 @@ neighborhoods the "Jackson - Priority 1" SiftMap presets use.
 Endpoints (map.reisift.io, the ones app.reisift.io's SiftMap calls; undocumented, verified
 2026-11-07 — could change without notice):
   POST /properties/search-autocomplete/  {"search": text, "entity_types": ["address"|"full_name"]}
-       -> data[] rows: id, address ("4232 S Benton Ave, Kansas City, MO 64130"), city, state,
+       -> data[] rows: id, address ("2233 S Primrose Ave, Kansas City, MO 64130"), city, state,
           owner{full_name}, mailing_address, counties[{county_name}], in_my_account
   GET  /properties/detail/{id}/          -> neighborhood{name}, owner_info, subdivision, apn
 
@@ -17,7 +17,7 @@ Gotchas found in testing:
   - Addresses must be USPS-abbreviated ("S Benton Ave", not "South Benton Avenue"); Smarty
     output already is. Retried once with the street type dropped.
   - Name search is nationwide, capped at 100 rows, and prefix-matches the stored owner name
-    ("John W Shinn"; trusts are last-name-first: "Shinn John W & Ruby M Trust"). A deceased
+    ("Jon W Shearling"; trusts are last-name-first: "Shearling Jon W & Ruth M Trust"). A deceased
     owner stays the owner of record — there are no "Estate of" names.
   - One owner can hold many parcels, so callers decide per property.
   - ~0.7-0.8 s per address lookup; no 429s seen.
@@ -51,7 +51,7 @@ def norm_hood(name: str | None) -> str:
 
 
 def split_address(full: str) -> dict:
-    """'4232 S Benton Ave, Kansas City, MO 64130' -> {street, city, state, zip} ({} if unparseable)."""
+    """'2233 S Primrose Ave, Kansas City, MO 64130' -> {street, city, state, zip} ({} if unparseable)."""
     m = _ADDR_RE.match(full or "")
     return {k: (v or "") for k, v in m.groupdict().items()} if m else {}
 
@@ -156,7 +156,7 @@ class SiftMap:
         """Decedent name -> every distinct property in county/state SiftMap lists under it.
 
         Tries name_variants() in order and stops at the first one with county hits, so
-        "John W Shinn" doesn't get widened to every "John Shinn" once it has matched.
+        "Jon W Shearling" doesn't get widened to every "Jon Shearling" once it has matched.
         Rows: {id, address, owner, mailing_address}. No neighborhood (one detail call each).
         """
         for q in name_variants(name):

@@ -21,11 +21,11 @@ import ancestry_enricher
 
 logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(levelname)-7s %(message)s")
 
-# Test case: WILLIAMS DANIEL H, 5100 Stokely Ln, Knoxville, Knox County TN
+# Test case: WILLIAMS DANIEL H, 2370 Bramble Ln, Knoxville, Knox County TN
 # (same record used in tests/test_e2e_obituary.py). Ancestry's own
-# collections use "Daniel Williams" name order, not the tax-record
+# collections use "Dale Whitford" name order, not the tax-record
 # "LAST FIRST" order.
-NAME = "Daniel H Williams"
+NAME = "Dale H Whitford"
 CITY = "Knoxville"
 STATE = "TN"
 

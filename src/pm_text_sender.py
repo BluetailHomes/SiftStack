@@ -94,7 +94,7 @@ DEEP_PROSPECTING_TAG = ("b9a0a1a5-06fb-45ef-ab30-123ee12650b2", "Deep Prospectin
 DP_REVIEW_TAG = (None, "DP Review")  # obituary_dp.py output awaiting Kaycie; created on first live run, matched by title
 # Owners who get no direct outreach from any automated path (owner uuid -> why).
 NO_DIRECT_OUTREACH = {
-    "52f78fea-445b-4d1e-8a1f-27be5269b5ea": "Aram Damirjian: no direct outreach, realtor contact handled separately (Kaycie, 2026-10-27)",
+    "52f78fea-445b-4d1e-8a1f-27be5269b5ea": "Arno Pellman: no direct outreach, realtor contact handled separately (Kaycie, 2026-10-27)",
 }
 
 TEMPLATES = {

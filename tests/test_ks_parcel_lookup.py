@@ -74,7 +74,7 @@ class _FakeJsonResponse:
 def test_validate_string_query_filters_to_owner_type():
     payload = {"d": [
         {"Name": "MADL, DANIEL E.", "Value": "QP53450000 0020", "Type": "Owner"},
-        {"Name": "111 S CHERRY ST", "Value": "ADDR1", "Type": "Address"},
+        {"Name": "305 S WRENFIELD ST", "Value": "ADDR1", "Type": "Address"},
         {"Name": "MADL ESTATE LT 1", "Value": "QP38800000 0001", "Type": "Legal Description"},
         {"Name": "Showing first 500 records - please narrow search", "Value": "", "Type": None},
     ]}
@@ -323,9 +323,9 @@ def test_probate_lookup_falls_through_to_tier3_people_search():
     )
     with patch("ks_parcel_lookup._ks_name_search", return_value=[]), \
          patch("ks_parcel_lookup.time.sleep"), \
-         patch("ks_parcel_lookup._people_search_property_ks", return_value="300 Oak Rd Olathe"):
+         patch("ks_parcel_lookup._people_search_property_ks", return_value="319 Copperleaf Rd Olathe"):
         probate_property_lookup_ks([notice])
-    assert notice.address == "300 Oak Rd Olathe"
+    assert notice.address == "319 Copperleaf Rd Olathe"
     assert notice.city == "Olathe"
 
 

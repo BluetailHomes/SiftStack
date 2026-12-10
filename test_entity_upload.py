@@ -82,7 +82,7 @@ async def main():
             logger.info("  - List: %s", LIST_NAME)
             logger.info("  - Entity tags: entity_owned, entity_researched")
             logger.info("  - Entity columns: Entity Type, Entity Contact, Entity Contact Role")
-            logger.info("  - Notes: 'Entity Contact: Sherolyn Kennel (Executor)'")
+            logger.info("  - Notes: 'Entity Contact: Sheryl Kendrick (Executor)'")
         else:
             logger.error("Upload failed: %s", result)
 

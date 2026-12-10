@@ -87,7 +87,7 @@ def _features(*rows):
     return {"features": [{"attributes": r} for r in rows]}
 
 
-def _clay_attrs(owner, co_owner="", situs_num="100", situs_name="MAIN", situs_sfx="ST",
+def _clay_attrs(owner, co_owner="", situs_num="12", situs_name="EXAMPLE", situs_sfx="AVE",
                  situs_city="", situs_zip="", owner_city="KANSAS CITY", owner_zip="64155"):
     return {
         "current_owner": owner, "co_owner": co_owner, "parcel_id": "09919000301000",
@@ -139,12 +139,12 @@ def test_apply_parcel_to_notice_sets_fields_with_situs_city_zip():
     notice = NoticeData(county="Clay", notice_type="probate")
     parcel = {
         "owner": "SMITH JOHN A", "co_owner": "", "parcel_id": "09919000301000",
-        "situs_street": "100 Main St", "situs_city": "Liberty", "situs_zip": "64068",
+        "situs_street": "12 Example Ave", "situs_city": "Liberty", "situs_zip": "64068",
         "owner_city": "KANSAS CITY", "owner_zip": "64155",
     }
     applied = _apply_parcel_to_notice(notice, parcel, "clay")
     assert applied is True
-    assert notice.address == "100 Main St"
+    assert notice.address == "12 Example Ave"
     assert notice.city == "Liberty"
     assert notice.zip == "64068"
     assert notice.state == "MO"
@@ -200,7 +200,7 @@ def test_probate_lookup_tier1_hit():
     with patch("mo_parcel_lookup.requests.get", return_value=_FakeResponse(payload)), \
          patch("mo_parcel_lookup.time.sleep"):
         probate_property_lookup_mo([notice])
-    assert notice.address == "100 Main St"
+    assert notice.address == "12 Example Ave"
     assert notice.state == "MO"
 
 
@@ -253,9 +253,9 @@ def test_probate_lookup_falls_through_to_tier3_people_search():
     )
     with patch("mo_parcel_lookup._mo_name_query", return_value=[]), \
          patch("mo_parcel_lookup.time.sleep"), \
-         patch("mo_parcel_lookup._people_search_property_mo", return_value="300 Oak Rd Liberty"):
+         patch("mo_parcel_lookup._people_search_property_mo", return_value="319 Copperleaf Rd Liberty"):
         probate_property_lookup_mo([notice])
-    assert notice.address == "300 Oak Rd Liberty"
+    assert notice.address == "319 Copperleaf Rd Liberty"
     assert notice.city == "Kansas City"
 
 

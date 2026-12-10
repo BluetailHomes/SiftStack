@@ -276,8 +276,8 @@ def parse_tax_owner_name(raw: str) -> list[str]:
     since common names need the initial for accurate obituary matching.
 
     Examples:
-        "WILLIAMS DANIEL H" → ["Daniel H Williams"]
-        "WILLIAMS DANIEL H & CHRISTINE C" → ["Daniel H Williams", "Christine Williams"]
+        "WHITFORD DALE H" → ["Dale H Whitford"]
+        "WHITFORD DALE H & CHRISTINE C" → ["Dale H Whitford", "Christine Whitford"]
         "BLALOCK GARY W % BLALOCK MISTY D" → ["Gary W Blalock"]
         "JONES ROBERT (LIFE EST)" → ["Robert Jones"]
         "EASTSIDE REAL ESTATE LLC" → [] (business entity)
@@ -2274,7 +2274,7 @@ def enrich_obituary_data(
             searched += 1
 
             if not results:
-                # Fallback 2: drop middle initial ("Daniel H Williams" → "Daniel Williams")
+                # Fallback 2: drop middle initial ("Dale H Whitford" → "Dale Whitford")
                 # Some sites only index first + last; middle initial reduces recall
                 parts = search_name.split()
                 if len(parts) == 3:

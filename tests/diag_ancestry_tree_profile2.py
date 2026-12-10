@@ -1,7 +1,7 @@
-"""Follow-up diagnostic: open "Daniel Williams Carlton" profile (has a
+"""Follow-up diagnostic: open "Dale Whitford Carlton" profile (has a
 photo avatar in search results, suggesting a fuller public tree entry),
 expand the Siblings toggle, and check for a Children section — to fill
-gaps from the first profile (Daniel Williams Jackson Jr, who had private
+gaps from the first profile (Dale Whitford Jackson Jr, who had private
 parents, no spouse, no children shown).
 
 Not part of the test suite — run manually:
@@ -32,16 +32,16 @@ async def main():
         await page.goto(url, wait_until="domcontentloaded")
         await ancestry_enricher._delay(3, 5)
 
-        target = await page.query_selector("text='Daniel Williams Carlton'")
+        target = await page.query_selector("text='Dale Whitford Carlton'")
         if not target:
-            print("Could not find 'Daniel Williams Carlton' in results")
+            print("Could not find 'Dale Whitford Carlton' in results")
             return
 
         # Find the "View profile" button within the same card
         card = await target.evaluate_handle(
             "el => el.closest('[class*=\"searchResult\"], [data-testid*=\"result\"], li, div')"
         )
-        view_btn = await page.query_selector("text='Daniel Williams Carlton' >> xpath=following::*[text()=\"View profile\"][1]")
+        view_btn = await page.query_selector("text='Dale Whitford Carlton' >> xpath=following::*[text()=\"View profile\"][1]")
         if not view_btn:
             print("Could not find View profile button near target")
             return

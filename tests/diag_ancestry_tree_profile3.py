@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import ancestry_enricher
 
 OUT_DIR = os.path.join(os.path.dirname(__file__), "diag_output")
-CANDIDATES = ["Daniel William Roberts", "Daniel Williams Congdon", "Daniel William Deupree"]
+CANDIDATES = ["Daniel William Roberts", "Dale Whitford Congdon", "Daniel William Deupree"]
 
 
 async def main():

@@ -318,7 +318,7 @@ def test_validate_excludes_ambiguous_stop(tmp_path):
 
 STOP_REVIEW = "STOP – Review"
 HOLD = "P1 Hold – Post-Sequence"
-ARAM = "52f78fea-445b-4d1e-8a1f-27be5269b5ea"
+ARNO = "52f78fea-445b-4d1e-8a1f-27be5269b5ea"
 
 
 def test_tag_match_ignores_dash_style_and_case():
@@ -331,8 +331,8 @@ def test_outreach_and_enroll_blocks():
     assert "STOP" in pts.outreach_block(_det(tags=(BATCH, "SMS Line A", STOP_REVIEW)))
     held = _det(tags=(BATCH, "SMS Line A", HOLD))
     assert pts.outreach_block(held) is None and "Post-Sequence" in pts.enroll_block(held)
-    aram = _det(owner={"uuid": ARAM})
-    assert "Aram" in pts.outreach_block(aram) and "Aram" in pts.enroll_block(aram)
+    arno = _det(owner={"uuid": ARNO})
+    assert "Arno" in pts.outreach_block(arno) and "Arno" in pts.enroll_block(arno)
     assert pts.enroll_block(_det(tags=(BATCH, "SMS Line A", "Text Only"))) is None   # dialer rule, not a text block
     dp = _det(tags=("Obituary", "Deep Prospecting"))
     assert "Deep Prospecting" in pts.outreach_block(dp) and "Deep Prospecting" in pts.enroll_block(dp)
@@ -358,7 +358,7 @@ def test_hold_cohorts_block_enrollment_and_pm_texts():
 
 def test_gates_refuse_excluded_records():
     ok = pts.stop_policy({}, {}, {})
-    for d in (_det(tags=(BATCH, "SMS Line A", STOP_REVIEW)), _det(tags=(BATCH, "SMS Line A", HOLD)), _det(owner={"uuid": ARAM})):
+    for d in (_det(tags=(BATCH, "SMS Line A", STOP_REVIEW)), _det(tags=(BATCH, "SMS Line A", HOLD)), _det(owner={"uuid": ARNO})):
         assert pts.am_start_gate(d, ok, [], BATCH)
         assert wt.skip_reason(dict(d, assigned_to=None)).startswith("excluded")
 

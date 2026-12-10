@@ -626,7 +626,7 @@ async def run_batch_mode(count: int = 5):
     import ancestry_enricher
 
     # Load ground truth
-    gt_path = Path(__file__).parent / "tests" / "obituary_ground_truth.json"
+    gt_path = Path(__file__).parent / "tests" / "fixtures_private" / "obituary_ground_truth.json"  # local only, never committed
     if not gt_path.exists():
         logger.error("Ground truth file not found: %s", gt_path)
         return

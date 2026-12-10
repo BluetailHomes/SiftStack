@@ -397,7 +397,7 @@ async def _search_ssdi(page, first_name: str, last_name: str, state: str = "TN",
         return None
 
     # Quality gate: if we have city info, require county-level location match (score >= 2)
-    # to avoid matching a "Dora Wilson in Tipton County" when looking for "Dora Wilson in Knox County"
+    # to avoid matching a "Dora Wilkes in Tipton County" when looking for "Dora Wilkes in Knox County"
     # Exception: globally unique names (1-2 total results) are safe even without county match
     if city and best_loc_score < 2:
         best_name = best.get("name", "")
@@ -1107,8 +1107,7 @@ async def _parse_family_tree_profile(page) -> list[dict]:
     """Parse the Relationships panel on an Ancestry tree person page.
 
     Structure confirmed via live DOM inspection on 2026-07-21 against two
-    real public-tree profiles ("Daniel Williams Jackson Jr" and "Daniel
-    Williams Carlton" — see tests/diag_ancestry_tree_profile*.py):
+    real public-tree profiles ("Dale Whitford Jackson Jr" and "Dale Whitford Carlton" — see tests/diag_ancestry_tree_profile*.py):
 
         <section id="familySection">
           <h3 id="conTitleFamily">Parents</h3>
@@ -1386,7 +1385,7 @@ def _parse_owner_name(name: str) -> tuple[str, str, str]:
     """Parse owner name into (first, middle_initial, last).
 
     Handles: "John Smith", "John H Smith", "John H. Smith",
-    "Stanley Darrell Keathley", "RITA STEWART"
+    "Stan Dorrell Keating", "RITA STEVENS"
     """
     # Strip common suffixes
     clean = re.sub(r",?\s*(?:Jr\.?|Sr\.?|II|III|IV)$", "", name.strip(), flags=re.IGNORECASE)

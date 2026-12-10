@@ -10,7 +10,7 @@ Make a folder per property (e.g. `output/deal_analysis/<address>/offer/`) with a
 
 ```json
 {
- "property": {"address": "3118 Spruce Ave", "city": "Kansas City", "state": "MO", "zip": "64128", "verified": true},
+ "property": {"address": "1137 Birchview Ave", "city": "Kansas City", "state": "MO", "zip": "64128", "verified": true},
  "seller": {"names": ["<owner of record>"], "verified": true},
  "ty_rehab_data": "../rehab_data.json",
  "ty_comp_data": "../comp_data.json",

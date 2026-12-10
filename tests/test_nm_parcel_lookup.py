@@ -101,7 +101,7 @@ def test_ose_name_query_scores_and_sorts():
     # Smith") sorts first.
     payload = _features(
         ("Smith Robert", "200 Elm St Nw  Albuquerque 87120"),
-        ("Smith John A", "100 Main St Ne  Albuquerque 87110"),
+        ("Smith John A", "278 Thistle St Ne  Albuquerque 87110"),
     )
     with patch("nm_parcel_lookup.requests.get", return_value=_FakeResponse(payload)):
         results = _ose_name_query("bernalillo", "SMITH", full_search_name="JOHN SMITH")
@@ -142,12 +142,12 @@ def test_apply_parcel_to_notice_sets_fields():
     notice = NoticeData(county="Bernalillo", notice_type="probate")
     parcel = {
         "owner": "Smith John A",
-        "parcel_address": "100 Main St Ne  Albuquerque 87110",
+        "parcel_address": "278 Thistle St Ne  Albuquerque 87110",
         "account_number": "R-12345",
     }
     applied = _apply_parcel_to_notice(notice, parcel, "bernalillo")
     assert applied is True
-    assert notice.address == "100 Main St Ne"
+    assert notice.address == "278 Thistle St Ne"
     assert notice.city == "Albuquerque"
     assert notice.zip == "87110"
     assert notice.state == "NM"
@@ -171,11 +171,11 @@ def test_probate_lookup_tier1_hit():
         county="Bernalillo", notice_type="probate",
         decedent_name="John Smith", owner_name="Jane Executor",
     )
-    payload = _features(("Smith John A", "100 Main St Ne  Albuquerque 87110"))
+    payload = _features(("Smith John A", "278 Thistle St Ne  Albuquerque 87110"))
     with patch("nm_parcel_lookup.requests.get", return_value=_FakeResponse(payload)), \
          patch("nm_parcel_lookup.time.sleep"):
         probate_property_lookup_nm([notice])
-    assert notice.address == "100 Main St Ne"
+    assert notice.address == "278 Thistle St Ne"
     assert notice.state == "NM"
 
 

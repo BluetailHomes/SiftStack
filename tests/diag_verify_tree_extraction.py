@@ -1,5 +1,5 @@
 """One-off diagnostic: directly call the new _search_family_trees() against
-"Daniel Williams Carlton" (Atlanta GA, died 6 Mar 2021) — a case already
+"Dale Whitford Carlton" (Atlanta GA, died 6 Mar 2021) — a case already
 confirmed via live DOM inspection (tests/diag_ancestry_tree_profile2.py) to
 have real, non-private parent names (William Daniel Carlton Jr, Virginia
 Anne Williams). This positively verifies the extraction logic end-to-end

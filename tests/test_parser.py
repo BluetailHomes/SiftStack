@@ -65,7 +65,7 @@ Back
 
 Notice Content
 
-SUCCESSOR TRUSTEE'S NOTICE OF SALE OF REAL ESTATE \xa0 ANTHONY R. STEELE is the Successor Trustee of a Deed of Trust executed on November 4, 2016, by DANIEL H. WILLIAMS, a single person. The deed of trust appears of record in the Register's Office of Knox County, Tennessee, at Instrument 201611180032554. The Successor Trustee will sell the property described below for cash at a foreclosure sale requested by the current holder of the Deed of Trust and underlying indebtedness, Truist Bank, successor by merger to SunTrust Bank. Sale Date and Location: MARCH 6, 2026, at 2:00 p.m. at the Knox County Courthouse, designated as near the Main Assembly Room inside the northernmost entrance from Main Avenue to the City-County Building in Knoxville, Knox County, TN. The terms of sale shall be payment by cashier's check or certified funds immediately upon conclusion of the sale. Third-party internet posting website: foreclosuretennessee.com Property Description: Abbreviated description per TCA 35-5-104(a)(2) is the property described in the Deed of Trust and additionally referenced at Instrument 200004240026535, and commonly known as 5100 Stokely Ln., Knoxville, Knox County, TN 37918. Property Address: 5100 Stokely Ln., Knoxville, Knox County, TN 37918. Tax Map Identification No.: 049GE011 Parties Interested: NONE KNOWN. All sales of Property are "AS IS" and "WHERE IS" without representation or warranty. THE PURPOSE OF THIS COMMUNICATION IS TO COLLECT THE DEBT. This the 6TH day of February, 2026. \xa0 Anthony R. Steele, Successor Trustee \xa0 Winchester, Sellers, Foster & Steele, P.C. P. O. Box 2428 Knoxville, TN 37901 (865) 637-1980 Publication Dates: February 13 and 20, 2026.
+SUCCESSOR TRUSTEE'S NOTICE OF SALE OF REAL ESTATE \xa0 ANTHONY R. STEELE is the Successor Trustee of a Deed of Trust executed on November 4, 2016, by DALE H. WHITFORD, a single person. The deed of trust appears of record in the Register's Office of Knox County, Tennessee, at Instrument 201611180032554. The Successor Trustee will sell the property described below for cash at a foreclosure sale requested by the current holder of the Deed of Trust and underlying indebtedness, Truist Bank, successor by merger to SunTrust Bank. Sale Date and Location: MARCH 6, 2026, at 2:00 p.m. at the Knox County Courthouse, designated as near the Main Assembly Room inside the northernmost entrance from Main Avenue to the City-County Building in Knoxville, Knox County, TN. The terms of sale shall be payment by cashier's check or certified funds immediately upon conclusion of the sale. Third-party internet posting website: foreclosuretennessee.com Property Description: Abbreviated description per TCA 35-5-104(a)(2) is the property described in the Deed of Trust and additionally referenced at Instrument 200004240026535, and commonly known as 2370 Bramble Ln., Knoxville, Knox County, TN 37918. Property Address: 2370 Bramble Ln., Knoxville, Knox County, TN 37918. Tax Map Identification No.: 049GE011 Parties Interested: NONE KNOWN. All sales of Property are "AS IS" and "WHERE IS" without representation or warranty. THE PURPOSE OF THIS COMMUNICATION IS TO COLLECT THE DEBT. This the 6TH day of February, 2026. \xa0 Anthony R. Steele, Successor Trustee \xa0 Winchester, Sellers, Foster & Steele, P.C. P. O. Box 2428 Knoxville, TN 37901 (865) 555-0142 Publication Dates: February 13 and 20, 2026.
 
 Back
 
@@ -81,8 +81,8 @@ Spanish"""
 def test_extract_notice_content():
     content = _extract_notice_content(FULL_PAGE_TEXT)
     assert content.startswith("SUCCESSOR TRUSTEE"), f"Got: {content[:80]}"
-    assert "DANIEL H. WILLIAMS" in content
-    assert "5100 Stokely Ln" in content
+    assert "DALE H. WHITFORD" in content
+    assert "2370 Bramble Ln" in content
     # Should NOT include footer
     assert "If you have any questions" not in content
     assert "Select Language" not in content
@@ -110,8 +110,8 @@ def test_parse_address():
     print(f"  city:     {notice.city!r}")
     print(f"  zip:      {notice.zip!r}")
 
-    assert "5100" in notice.address, f"Expected 5100 in address, got: {notice.address}"
-    assert "Stokely" in notice.address, f"Expected Stokely in address, got: {notice.address}"
+    assert "2370" in notice.address, f"Expected 2370 in address, got: {notice.address}"
+    assert "Bramble" in notice.address, f"Expected Bramble in address, got: {notice.address}"
     assert notice.city == "Knoxville", f"Expected Knoxville, got: {notice.city}"
     assert notice.zip == "37918", f"Expected 37918, got: {notice.zip}"
     print("PASS: _parse_address")
@@ -124,8 +124,8 @@ def test_parse_name_foreclosure():
 
     print(f"  owner_name: {notice.owner_name!r}")
 
-    assert "Daniel" in notice.owner_name, f"Expected Daniel in name, got: {notice.owner_name}"
-    assert "Williams" in notice.owner_name, f"Expected Williams in name, got: {notice.owner_name}"
+    assert "Dale" in notice.owner_name, f"Expected Dale in name, got: {notice.owner_name}"
+    assert "Whitford" in notice.owner_name, f"Expected Whitford in name, got: {notice.owner_name}"
     print("PASS: _parse_name (foreclosure)")
 
 

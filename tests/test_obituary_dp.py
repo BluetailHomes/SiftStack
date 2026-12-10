@@ -16,8 +16,8 @@ TODAY = dt.date(2026, 11, 13)
 
 def _d(**kw):
     d = {"uuid": "p1", "status": None, "assigned_to": None, "tags": ["Obituary", "Obit 6mo+"],
-         "address": {"street": "4614 Lawn Ave", "city": "Kansas City", "state": "MO", "county": "Jackson", "postal_code": "64130"},
-         "owner": {"uuid": "o1", "type": "person", "first_name": "Nellie", "last_name": "Monroe", "deceased": False, "phones": []},
+         "address": {"street": "3466 Lindenhall Ave", "city": "Kansas City", "state": "MO", "county": "Jackson", "postal_code": "64130"},
+         "owner": {"uuid": "o1", "type": "person", "first_name": "Nora", "last_name": "Mercer", "deceased": False, "phones": []},
          "last_obituary_date": "2026-05-01", "secondary_owners": []}
     d.update(kw)
     return d
@@ -103,25 +103,25 @@ def test_sanity_downgrades_stale_and_future_deaths():
 
 # ----------------------------------------------------------------- heirs
 def test_matching_catches_married_daughters_and_refuses_strangers():
-    assert od.matches("Linda (Monroe) Jackson", _rel("Linda", "Jackson"))
-    assert od.matches("Linda Monroe Jackson", _rel("Linda", "Monroe"))
+    assert od.matches("Linda (Mercer) Jackson", _rel("Linda", "Jackson"))
+    assert od.matches("Linda Mercer Jackson", _rel("Linda", "Mercer"))
     assert not od.matches("Linda Jackson", _rel("Lisa", "Jackson"))
     assert not od.matches("Linda Jackson", _rel("Linda", "Smith"))
 
 
 def test_heirs_come_from_smartskip_with_obituary_relationships():
-    screen = {"survivors": [{"name": "Linda (Monroe) Jackson", "relationship": "daughter"},
-                            {"name": "Carl Monroe", "relationship": "son"}]}
-    rec = {"relatives": [_rel("Linda", "Jackson", rel="Relative"), _rel("Ray", "Monroe", phones=("8165550199",)),
-                         _rel("Carl", "Monroe", deceased=True)],
+    screen = {"survivors": [{"name": "Linda (Mercer) Jackson", "relationship": "daughter"},
+                            {"name": "Carl Mercer", "relationship": "son"}]}
+    rec = {"relatives": [_rel("Linda", "Jackson", rel="Relative"), _rel("Ray", "Mercer", phones=("8165550199",)),
+                         _rel("Carl", "Mercer", deceased=True)],
            "subject_phones": [{"number": "8165550000", "type": "Landline"}]}
     people, missing = od.heirs(screen, rec)
     assert [(p["name"], p["relationship"]) for p in people] == [("Linda Jackson", "Daughter"), ("Decedent's own lines", "owner")]
-    assert missing == ["Carl Monroe (son)"]       # SmartSkip's deceased Carl isn't a callable heir; Ray isn't in the obituary
+    assert missing == ["Carl Mercer (son)"]       # SmartSkip's deceased Carl isn't a callable heir; Ray isn't in the obituary
 
 
 def test_no_survivors_falls_back_to_close_relatives_marked_unconfirmed():
-    people, _ = od.heirs({"survivors": []}, {"relatives": [_rel("Ann", "Monroe", rel="Sibling"), _rel("Bo", "Lee", rel="Relative")]})
+    people, _ = od.heirs({"survivors": []}, {"relatives": [_rel("Ann", "Mercer", rel="Sibling"), _rel("Bo", "Lee", rel="Relative")]})
     assert [p["relationship"] for p in people] == ["Sibling (unconfirmed)"]
 
 
@@ -149,15 +149,15 @@ def test_merge_keeps_existing_and_drops_drop_and_litigators():
 
 # ----------------------------------------------------------------- notes
 def test_heir_note_lists_call_order_by_last_four():
-    s = {"decedent_name": "Nellie Monroe", "date_of_death": "2026-04-20", "dod_source": "Legacy.com", "confidence": "high",
+    s = {"decedent_name": "Nora Mercer", "date_of_death": "2026-04-20", "dod_source": "Legacy.com", "confidence": "high",
          "obituary_links": ["https://example.com/obit"]}
     added = [{"number": "8165550101", "tier": "Dial Second", "line_type": "MOBILE", "who": "Linda Jackson", "relationship": "Daughter"},
-             {"number": "8165550222", "tier": "Dial First", "line_type": "MOBILE", "who": "Ray Monroe", "relationship": "Son"},
-             {"number": "8165550333", "tier": "Dial Third", "line_type": "LANDLINE", "who": "Ray Monroe", "relationship": "Son"}]
-    note = od.heir_note(s, added, ["Carl Monroe (son)"], TODAY)
+             {"number": "8165550222", "tier": "Dial First", "line_type": "MOBILE", "who": "Ray Mercer", "relationship": "Son"},
+             {"number": "8165550333", "tier": "Dial Third", "line_type": "LANDLINE", "who": "Ray Mercer", "relationship": "Son"}]
+    note = od.heir_note(s, added, ["Carl Mercer (son)"], TODAY)
     assert "PENDING REVIEW" in note and "8165550" not in note
-    assert note.index("1. Ray Monroe - Son: x0222 (First, mobile)") < note.index("2. Linda Jackson - Daughter: x0101")
-    assert "x0333" not in note and "Carl Monroe (son)" in note and "text by hand" in note
+    assert note.index("1. Ray Mercer - Son: x0222 (First, mobile)") < note.index("2. Linda Jackson - Daughter: x0101")
+    assert "x0333" not in note and "Carl Mercer (son)" in note and "text by hand" in note
 
 
 def test_living_note_warns_off_asking_for_the_deceased():
@@ -199,7 +199,7 @@ def test_write_record_heir_case(monkeypatch):
     people = [{"name": "Linda Jackson", "relationship": "Daughter", "owner_line": False,
                "phones": [{"number": "8165550101", "type": "Mobile"}]}]
     log = {}
-    ok = od.write_record(api, _d(), {"classification": "owner_deceased", "decedent_name": "Nellie Monroe"}, people, [],
+    ok = od.write_record(api, _d(), {"classification": "owner_deceased", "decedent_name": "Nora Mercer"}, people, [],
                          {"8165550101": {"score": 70, "line_type": "Mobile"}}, {}, TODAY, log)
     assert ok and [p["number"] for p in api.phones] == ["8165550000", "8165550101"]
     assert any(m == "POST" and p.endswith("/message/") for m, p, _ in api.calls)
@@ -218,15 +218,15 @@ def test_write_record_not_found_only_marks_researched(monkeypatch):
 def test_report_plan_only_estimates_cost():
     p = {"records": [_d()], "counts": {"eligible": 1, "other": 3}}
     text = od.report(p, None, Namespace(live=False, screen=False, max_records=10, max_skip=10, max_score=120))
-    assert "plan only" in text and "Nellie Monroe" in text and "Est. cost" in text
+    assert "plan only" in text and "Nora Mercer" in text and "Est. cost" in text
 
 
 # ----------------------------------------------------------------- smartskip
 VERTICAL = """Input Name,Relationship,First Name,Last Name,Property Address,Deceased,Possible Type,Age,Phone 1 number,Phone 1 type,Phone 2 number,Phone 2 type
-Nellie Monroe,Subject,Nellie,Monroe,4614 Lawn Ave,Yes,,,(816) 555-0000,Landline,,
-Nellie Monroe,Relative,Linda,Jackson,,,Child,52,1-816-555-0101,Mobile,816.555.0101,Mobile
-Nellie Monroe,Relative,Old,Monroe,,,Parent,104,8165550199,Mobile,,
-Nellie Monroe,Associate,Bob,Neighbor,,,,40,8165550188,Mobile,,
+Nora Mercer,Subject,Nora,Mercer,3466 Lindenhall Ave,Yes,,,(816) 555-0000,Landline,,
+Nora Mercer,Relative,Linda,Jackson,,,Child,52,1-816-555-0101,Mobile,816.555.0101,Mobile
+Nora Mercer,Relative,Old,Mercer,,,Parent,104,8165550199,Mobile,,
+Nora Mercer,Associate,Bob,Neighbor,,,,40,8165550188,Mobile,,
 """
 
 
@@ -248,7 +248,7 @@ def test_match_record_by_street_then_name():
 def test_build_csv_uses_the_mapped_headers():
     text = smartskip.build_csv([od.skip_row(_d())]).decode()
     assert text.splitlines()[0] == ",".join(smartskip.SCHEMA.values())
-    assert "Nellie,Monroe" in text and "4614 Lawn Ave" in text
+    assert "Nora,Mercer" in text and "3466 Lindenhall Ave" in text
 
 
 def test_eligible_off_market_single_family_only():

@@ -1,6 +1,6 @@
 """End-to-end test: single record through full pipeline with real APIs.
 
-Runs Daniel H. Williams through:
+Runs Dale H. Whitford through:
   1. Obituary enrichment (signing chain + heir addresses)
   2. Tracerfy batch skip trace (real API, ~$0.06)
   3. Trestle phone validation (real API, ~$0.08-0.23)
@@ -25,8 +25,8 @@ import config as cfg
 
 # ── Step 0: Create test record ──────────────────────────────────────────
 notice = NoticeData(
-    owner_name='Daniel H. Williams',
-    address='5100 Stokely Ln',
+    owner_name='Dale H. Whitford',
+    address='2370 Bramble Ln',
     city='Knoxville',
     state='TN',
     zip='37918',

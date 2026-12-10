@@ -79,11 +79,11 @@ Published in the Tulsa World, Tulsa, Tulsa County, Oklahoma, February 11,18,25, 
 REAL_OUT_OF_STATE_NOTICE = """IN THE CIRCUIT COURT OF SEBASTIAN COUNTY, ARKANSAS PROBATE
 DIVISION VI
 IN THE MATTER OF THE ESTATE OF
-RUBY MAE COCHRAN, Deceased
+RUTH MABRY COCHRAN, Deceased
 WARNING ORDER
 No. 66GPR-25-85
-TO: Angela Cochran Mills, HEIR OF RUBY MAE COCHRAN
-You are hereby notified that The Estate of Ruby Mae Cochran... has filed a Petition for Authority to Sell Real Estate.
+TO: Angela Cochran Mills, HEIR OF RUTH MABRY COCHRAN
+You are hereby notified that The Estate of Ruth Mabry Cochran... has filed a Petition for Authority to Sell Real Estate.
 
 Published in the Tulsa World, Tulsa, Tulsa County, Oklahoma, August 31, September 7,14,21,2025"""
 

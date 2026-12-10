@@ -143,15 +143,15 @@ def _record(primary, phones):
 
 
 def test_guard_primary_wrong():
-    with patch.object(drip_exit_guard, "_get", return_value=_record("8166559658", [("8166559658", "WRONG"), ("8165291831", "UNKNOWN")])):
+    with patch.object(drip_exit_guard, "_get", return_value=_record("8165550100", [("8165550100", "WRONG"), ("8165550101", "UNKNOWN")])):
         assert drip_exit_guard.primary_phone_is_wrong("k", "p") is True
 
 
 def test_guard_secondary_wrong_primary_fine():
-    with patch.object(drip_exit_guard, "_get", return_value=_record("8166559658", [("8166559658", "NO_ANSWER"), ("8165291831", "WRONG")])):
+    with patch.object(drip_exit_guard, "_get", return_value=_record("8165550100", [("8165550100", "NO_ANSWER"), ("8165550101", "WRONG")])):
         assert drip_exit_guard.primary_phone_is_wrong("k", "p") is False
 
 
 def test_guard_no_primary():
-    with patch.object(drip_exit_guard, "_get", return_value=_record(None, [("8166559658", "WRONG")])):
+    with patch.object(drip_exit_guard, "_get", return_value=_record(None, [("8165550100", "WRONG")])):
         assert drip_exit_guard.primary_phone_is_wrong("k", "p") is False

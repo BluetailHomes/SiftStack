@@ -42,7 +42,7 @@ check("L.L.C variant", _classify_entity("SMITH L.L.C."), "llc")
 check("Corp INC", _classify_entity("DR HORTON INC"), "corp")
 check("Corporation", _classify_entity("ACME CORPORATION"), "corp")
 check("Trust", _classify_entity("SMITH FAMILY TRUST"), "trust")
-check("Estate", _classify_entity("ESTATE OF JAMES BROWN"), "estate")
+check("Estate", _classify_entity("ESTATE OF JIM BRONSON"), "estate")
 check("LP", _classify_entity("ABC PARTNERS LP"), "lp")
 check("LLP", _classify_entity("JONES AND SMITH LLP"), "lp")
 check("Other entity (PROPERTIES)", _classify_entity("SUNRISE PROPERTIES"), "other")
@@ -72,8 +72,8 @@ result = _try_parse_entity_name("FIRST NATIONAL BANK TRUST", "trust")
 check("Trust - business name returns None", result, None)
 
 # Estate parsing
-result = _try_parse_entity_name("ESTATE OF JAMES BROWN", "estate")
-check("Estate - person name", result["person_name"], "James Brown")
+result = _try_parse_entity_name("ESTATE OF JIM BRONSON", "estate")
+check("Estate - person name", result["person_name"], "Jim Bronson")
 check("Estate - role", result["role"], "executor")
 check("Estate - confidence", result["confidence"], "high")
 
@@ -110,23 +110,23 @@ print("\n=== Entity Filter Exemption ===")
 from enrichment_pipeline import _filter_entity_owners
 
 # Entity without research → filtered out
-n1 = NoticeData(owner_name="SUNRISE HOLDINGS LLC", address="100 Main St")
+n1 = NoticeData(owner_name="SUNRISE HOLDINGS LLC", address="278 Thistle St")
 filtered = _filter_entity_owners([n1])
 check("Entity without research → removed", len(filtered), 0)
 
 # Entity with research → kept
-n2 = NoticeData(owner_name="SUNRISE HOLDINGS LLC", address="100 Main St",
+n2 = NoticeData(owner_name="SUNRISE HOLDINGS LLC", address="278 Thistle St",
                 entity_person_name="John Doe")
 filtered = _filter_entity_owners([n2])
 check("Entity with research → kept", len(filtered), 1)
 
 # Personal trust → kept (exempt by name pattern)
-n3 = NoticeData(owner_name="SMITH FAMILY TRUST", address="200 Oak Ave")
+n3 = NoticeData(owner_name="SMITH FAMILY TRUST", address="291 Marigold Ave")
 filtered = _filter_entity_owners([n3])
 check("Personal trust → kept", len(filtered), 1)
 
 # Estate → kept (exempt by name pattern)
-n4 = NoticeData(owner_name="ESTATE OF JAMES BROWN", address="300 Pine Ln")
+n4 = NoticeData(owner_name="ESTATE OF JIM BRONSON", address="300 Pine Ln")
 filtered = _filter_entity_owners([n4])
 check("Estate → kept", len(filtered), 1)
 
@@ -170,7 +170,7 @@ n7 = NoticeData(
     city="Alcoa",
     state="TN",
     zip="37701",
-    tax_owner_name="Daniel Williams",
+    tax_owner_name="Dale Whitford",
 )
 contact = _get_contact_info(n7)
 check("No entity person → tax owner first", contact["first"], "Daniel")

@@ -67,17 +67,17 @@ def main():
     # ── GOOD addresses that should be extracted ──
 
     addr_test("std-foreclosure",
-        "...commonly known as 5100 Stokely Lane, Knoxville, Tennessee 37918. "
-        "Sale at 400 Main Street...",
-        "5100 Stokely Lane", "Knoxville", "37918")
+        "...commonly known as 2370 Bramble Lane, Knoxville, Tennessee 37918. "
+        "Sale at 195 Aspenglen Street...",
+        "2370 Bramble Lane", "Knoxville", "37918")
 
     addr_test("with-county",
         "commonly known as 7043 Yellow Oak Lane, Knoxville, Knox County, TN 37931.",
         "7043 Yellow Oak Lane", "Knoxville", "37931")
 
     addr_test("multi-word-city",
-        "commonly known as 9010 Curtis Rd, Strawberry Plains, TN 37871.",
-        "9010 Curtis Rd", "Strawberry Plains", "37871")
+        "commonly known as 3603 Meadowlark Rd, Strawberry Plains, TN 37871.",
+        "3603 Meadowlark Rd", "Strawberry Plains", "37871")
 
     addr_test("direction-prefix",
         "commonly known as 456 N Main St, Maryville, TN 37804.",
@@ -100,8 +100,8 @@ def main():
         "813 Naples Rd", "Knoxville", "37923")
 
     addr_test("ln-with-period",
-        "commonly known as 5100 Stokely Ln., Knoxville, Knox County, TN 37918.",
-        "5100 Stokely Ln", "Knoxville", "37918")
+        "commonly known as 2370 Bramble Ln., Knoxville, Knox County, TN 37918.",
+        "2370 Bramble Ln", "Knoxville", "37918")
 
     addr_test("pike-address",
         "commonly known as 5501 Old Tazewell Pike, Knoxville, TN 37918.",
@@ -114,7 +114,7 @@ def main():
 
     addr_test("no-courthouse",
         "Sale will be held at the North Side Entrance, City County Building, "
-        "400 Main Street, Knoxville, Tennessee 37902.",
+        "195 Aspenglen Street, Knoxville, Tennessee 37902.",
         "")
 
     addr_test("no-instrument-num",
@@ -172,8 +172,8 @@ def main():
     print("=" * 60)
 
     name_test("std-name",
-        "Deed of Trust executed by Daniel H. Williams, a single person.",
-        "Daniel H. Williams")
+        "Deed of Trust executed by Dale H. Whitford, a single person.",
+        "Dale H. Whitford")
 
     name_test("two-names-comma-conveying",
         "executed by Michael O Sexton And Rachel Elaine Sexton, conveying certain property...",
@@ -188,8 +188,8 @@ def main():
         "Betty B Scott And Jack R Scott")
 
     name_test("unmarried-stop",
-        "executed by Janice Frank, unmarried, to First Title Trustee...",
-        "Janice Frank")
+        "executed by Janet Franklin, unmarried, to First Title Trustee...",
+        "Janet Franklin")
 
     name_test("reject-said-property",
         "default of Said Property in the amount...",
@@ -230,7 +230,7 @@ def main():
 
     # Fallback zip should reject courthouse zip 37902
     n = NoticeData(county="Knox", notice_type="foreclosure",
-        raw_text="Sale at City County Building, 400 Main Street, Knoxville, TN 37902. Property in Knox County.")
+        raw_text="Sale at City County Building, 195 Aspenglen Street, Knoxville, TN 37902. Property in Knox County.")
     _parse_address(n)
     check("reject-courthouse-zip-fallback", n, "zip", "")
     check("reject-courthouse-zip-fallback", n, "address", "")
@@ -267,7 +267,7 @@ def main():
 
     # Standalone should reject auction/sale location
     n = NoticeData(county="Knox", notice_type="tax_sale",
-        raw_text="Sale will be held at 400 Main Street, Knoxville, TN 37902.")
+        raw_text="Sale will be held at 195 Aspenglen Street, Knoxville, TN 37902.")
     _parse_address(n)
     check("tax-sale-reject-auction-addr", n, "address", "")
 
@@ -350,8 +350,8 @@ def main():
         "789 Elm Drive", "Knoxville", "37920")
 
     addr_test("with-the-address-of",
-        "with the address of 321 Walnut Ave, Powell, TN 37849.",
-        "321 Walnut Ave", "Powell", "37849")
+        "with the address of 374 Elmwood1 Ave, Powell, TN 37849.",
+        "374 Elmwood1 Ave", "Powell", "37849")
 
     addr_test("address-of-which-is",
         "the address of which is 654 Pine Road, Alcoa, TN 37701.",
@@ -379,8 +379,8 @@ def main():
         "John Smith And Jane Smith")
 
     name_test("given-by",
-        "that certain Deed of Trust given by Robert Brown to First American Title, Trustee.",
-        "Robert Brown")
+        "that certain Deed of Trust given by Rob Brandt to First American Title, Trustee.",
+        "Rob Brandt")
 
     name_test("from-to-trustee",
         "that certain Deed of Trust from James Wilson and Mary Wilson, to National Title as Trustee.",
@@ -434,8 +434,8 @@ def main():
     print("— Benefit-of stop word tests —")
 
     name_test("executed-for-benefit",
-        "Deed of Trust executed by Kathryn Dee Robinson for the benefit of Wells Fargo Bank, N.A., as Beneficiary",
-        "Kathryn Dee Robinson")
+        "Deed of Trust executed by Kathy Dean Robinson for the benefit of Wells Fargo Bank, N.A., as Beneficiary",
+        "Kathy Dean Robinson")
 
     name_test("executed-for-benefit-2",
         "executed by Chamina Shanelle Bolland for the benefit of Mortgage Electronic Registration Systems",
@@ -520,13 +520,13 @@ def main():
     probate_test("probate-hyphen-wrap-irwin",
         "Estate of DIANA LYNN IR- WIN, Deceased. "
         "Personal Representative: JESSICA K. DORADO, "
-        "5720 Osuna Dr. NE, Albuquerque, NM 87109",
+        "3877 Birchview1 Dr. NE, Albuquerque, NM 87109",
         "Diana Lynn Irwin", "Jessica K. Dorado")
 
     probate_test("probate-hyphen-wrap-anderson",
         "Estate of ROBERTA AN- DERSON, Deceased. "
         "Personal Representative: JOHN ANDERSON, "
-        "100 Main St, Albuquerque, NM 87109",
+        "278 Thistle St, Albuquerque, NM 87109",
         "Roberta Anderson", "John Anderson")
 
     # Genuine hyphenated surname (no whitespace around the hyphen in source

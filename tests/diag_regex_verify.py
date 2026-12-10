@@ -45,7 +45,7 @@ Probate Division of the Circuit Court of JACKSON COUNTY, Missouri.
 
 BARBI L. WALKER,
 
-1006 W. COX SCHOOL ROAD,
+2507 W. QUAILRUN ROAD,
 ODESSA, MO 64076
 """,
     "Stewart (ID=1236707, cross-state PR address)": """The Pulse
@@ -78,7 +78,7 @@ Probate Division of the Circuit Court of Jackson County, Missouri.
 
 ASSURED TRUST COMPANY,
 
-10975 GRANDVIEW DRIVE, STE 502,
+2644 FOXGLOVE DRIVE, STE 502,
 OVERLAND PARK, KS 66210.
 """,
     "Shipley (ID=1236719, unknown heirs, no PR at all)": """The Pulse

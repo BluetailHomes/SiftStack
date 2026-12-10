@@ -18,7 +18,7 @@ from siftmap_lookup import (SiftMap, name_variants, norm_hood, probate_property_
 TARGETS = {"Jackson": frozenset({"oak park southwest", "three trails"})}
 
 
-def _jackson(address="4232 S Benton Ave", **kw):
+def _jackson(address="2233 S Primrose Ave", **kw):
     return NoticeData(address=address, city="Kansas City", state="MO", zip="64130",
                       county="Jackson", notice_type="probate", **kw)
 
@@ -38,13 +38,13 @@ def test_norm_hood_strips_state_suffix_and_case():
 
 
 def test_split_address():
-    assert split_address("4232 S Benton Ave, Kansas City, MO 64130") == {
-        "street": "4232 S Benton Ave", "city": "Kansas City", "state": "MO", "zip": "64130"}
+    assert split_address("2233 S Primrose Ave, Kansas City, MO 64130") == {
+        "street": "2233 S Primrose Ave", "city": "Kansas City", "state": "MO", "zip": "64130"}
     assert split_address("garbage") == {}
 
 
 def test_name_variants_drop_punctuation_and_suffix():
-    assert name_variants("John W. Shinn, Jr.") == ["John W Shinn", "John Shinn", "Shinn John"]
+    assert name_variants("Jon W. Shearling, Jr.") == ["Jon W Shearling", "Jon Shearling", "Shearling Jon"]
 
 
 def test_config_list_is_shared_with_obituary_dp():
@@ -57,7 +57,7 @@ def test_config_list_is_shared_with_obituary_dp():
 
 
 def test_inside_kept_and_tagged(tmp_path, monkeypatch):
-    out = _gate([_jackson()], {"4232 S Benton Ave": "Oak Park Southwest"}, tmp_path=tmp_path, monkeypatch=monkeypatch)
+    out = _gate([_jackson()], {"2233 S Primrose Ave": "Oak Park Southwest"}, tmp_path=tmp_path, monkeypatch=monkeypatch)
     assert len(out) == 1 and out[0].neighborhood_status == "in_target"
     assert "p1_neighborhood" in _build_tags(out[0])
 
@@ -112,10 +112,10 @@ def test_existing_neighborhood_skips_lookup(tmp_path, monkeypatch):
 
 def test_jackson_zip_drop_exempt_when_neighborhood_list(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path)
-    n = NoticeData(address="2456 S Scott Ave", zip="64052", county="Jackson", notice_type="probate")
+    n = NoticeData(address="3329 S Driftwood Ave", zip="64052", county="Jackson", notice_type="probate")
     kept = _filter_high_potential([n], {"64130": "Tier 1"}, 20.0, zip_exempt_counties=frozenset({"jackson"}))
     assert kept == [n]
-    dropped = _filter_high_potential([NoticeData(address="2456 S Scott Ave", zip="64052", county="Jackson")],
+    dropped = _filter_high_potential([NoticeData(address="3329 S Driftwood Ave", zip="64052", county="Jackson")],
                                      {"64130": "Tier 1"}, 20.0)
     assert dropped == []
 
@@ -141,15 +141,15 @@ def _row(addr, owner="", county="Jackson", kind="address", pid="1"):
 
 
 def test_lookup_address_requires_same_house_number():
-    sm = FakeSiftMap(address_rows={"4232 S Benton Ave Kansas City MO 64130": [
+    sm = FakeSiftMap(address_rows={"2233 S Primrose Ave Kansas City MO 64130": [
         _row("4234 S Benton Ave, Kansas City, MO 64130")]})
-    assert sm.lookup_address("4232 S Benton Ave", "Kansas City", "MO", "64130") is None
+    assert sm.lookup_address("2233 S Primrose Ave", "Kansas City", "MO", "64130") is None
 
 
 def test_lookup_address_retries_without_street_type():
-    sm = FakeSiftMap(address_rows={"4232 S Benton Kansas City MO 64130": [
-        _row("4232 S Benton Ave, Kansas City, MO 64130")]})
-    hit = sm.lookup_address("4232 S Benton Ave", "Kansas City", "MO", "64130")
+    sm = FakeSiftMap(address_rows={"2233 S Primrose Kansas City MO 64130": [
+        _row("2233 S Primrose Ave, Kansas City, MO 64130")]})
+    hit = sm.lookup_address("2233 S Primrose Ave", "Kansas City", "MO", "64130")
     assert hit["neighborhood"] == "Oak Park Southwest" and len(sm.queries) == 2
 
 
@@ -159,21 +159,21 @@ def test_lookup_address_ignores_other_county():
 
 
 def test_name_tier_fills_unique_match_and_overwrites_fallback_zip():
-    sm = FakeSiftMap(name_rows={"Eugene Jackson": [
-        _row("4232 S Benton Ave, Kansas City, MO 64130", "Eugene Jackson", kind="full_name")]})
-    n = NoticeData(decedent_name="Eugene Jackson", county="Jackson", zip="64106")  # 64106 = PR's mailing ZIP
+    sm = FakeSiftMap(name_rows={"Eugene Jarvis": [
+        _row("2233 S Primrose Ave, Kansas City, MO 64130", "Eugene Jarvis", kind="full_name")]})
+    n = NoticeData(decedent_name="Eugene Jarvis", county="Jackson", zip="64106")  # 64106 = PR's mailing ZIP
     probate_property_lookup_siftmap([n], sm=sm)
-    assert (n.address, n.city, n.zip, n.address_source) == ("4232 S Benton Ave", "Kansas City", "64130", "siftmap_owner")
+    assert (n.address, n.city, n.zip, n.address_source) == ("2233 S Primrose Ave", "Kansas City", "64130", "siftmap_owner")
     assert "addr_from_owner_name" in _build_tags(n)
 
 
 def test_name_tier_skips_ambiguous_and_surname_mismatch():
     sm = FakeSiftMap(name_rows={
-        "John W Shinn": [_row("907 E Stone St, Independence, MO 64050", "John W Shinn", kind="full_name", pid="1"),
-                         _row("1 Elm St, Independence, MO 64050", "John W Shinn", kind="full_name", pid="2")],
+        "Jon W Shearling": [_row("907 E Stone St, Independence, MO 64050", "Jon W Shearling", kind="full_name", pid="1"),
+                         _row("1 Elm St, Independence, MO 64050", "Jon W Shearling", kind="full_name", pid="2")],
         "Mary Smit": [_row("2 Oak St, Kansas City, MO 64130", "Mary Smith", kind="full_name")],
     })
-    a = NoticeData(decedent_name="John W Shinn", county="Jackson")
+    a = NoticeData(decedent_name="Jon W Shearling", county="Jackson")
     b = NoticeData(decedent_name="Mary Smit", county="Jackson")
     probate_property_lookup_siftmap([a, b], sm=sm)
     assert a.address == "" and b.address == ""
@@ -181,11 +181,11 @@ def test_name_tier_skips_ambiguous_and_surname_mismatch():
 
 def test_name_tier_stops_at_first_variant_with_hits():
     sm = FakeSiftMap(name_rows={
-        "John W Shinn": [_row("907 E Stone St, Independence, MO 64050", "John W Shinn", kind="full_name")],
-        "John Shinn": [_row("9 X St, Kansas City, MO 64130", "John Shinn", kind="full_name", pid="9")],
+        "Jon W Shearling": [_row("907 E Stone St, Independence, MO 64050", "Jon W Shearling", kind="full_name")],
+        "Jon Shearling": [_row("9 X St, Kansas City, MO 64130", "Jon Shearling", kind="full_name", pid="9")],
     })
-    assert len(sm.lookup_owner("John W Shinn")) == 1
-    assert ("full_name", "John Shinn") not in sm.queries
+    assert len(sm.lookup_owner("Jon W Shearling")) == 1
+    assert ("full_name", "Jon Shearling") not in sm.queries
 
 
 def test_siftmap_requires_key(monkeypatch):

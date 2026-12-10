@@ -6,9 +6,9 @@ search/parse parameters in obituary_enricher.py, run this harness, measure
 composite_score, keep or revert.
 
 Usage:
-    python src/obituary_experiment.py --test-set tests/obituary_ground_truth.json
-    python src/obituary_experiment.py --test-set tests/obituary_ground_truth.json --sample 30
-    python src/obituary_experiment.py --test-set tests/obituary_ground_truth.json --append-results
+    python src/obituary_experiment.py --test-set tests/fixtures_private/obituary_ground_truth.json
+    python src/obituary_experiment.py --test-set tests/fixtures_private/obituary_ground_truth.json --sample 30
+    python src/obituary_experiment.py --test-set tests/fixtures_private/obituary_ground_truth.json --append-results
 """
 
 import argparse
