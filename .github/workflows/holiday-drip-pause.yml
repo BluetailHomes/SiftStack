@@ -40,11 +40,3 @@ jobs:
             python src/holiday_drip_pause.py run
           fi
 
-      - name: Keep the run state
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: holiday-drip-pause
-          path: output/pm_texts/holiday_drip_pause_*.json
-          if-no-files-found: ignore
-          retention-days: 1  # security: seller data in artifacts; keep only as long as a job reads it

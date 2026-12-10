@@ -116,9 +116,3 @@ jobs:
         with:
           path: output/watch_state
           key: watch-state-${{ github.run_id }}-${{ github.run_attempt }}
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: responder-run-${{ github.run_id }}
-          path: output/auto_responder/
-          retention-days: 1  # security: seller data in artifacts; keep only as long as a job reads it

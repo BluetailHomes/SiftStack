@@ -128,13 +128,6 @@ jobs:
           [ -n "$SLACK_WEBHOOK_URL" ] || exit 0
           MSG=":x: Morning start ${{ job.status }} (failed, cancelled or timed out) before it finished. Records may still be in preset 01 with no status. Check before Rahaf calls: $RUN_URL"
           curl -s -X POST -H 'Content-Type: application/json' -d "{\"text\": \"$MSG\"}" "$SLACK_WEBHOOK_URL" || true
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: am-start-${{ github.run_id }}
-          path: output/pm_texts/
-          if-no-files-found: ignore
-          retention-days: 1  # security: seller data in artifacts; keep only as long as a job reads it
 
   pm-texts:
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'pm-texts'
@@ -214,7 +207,7 @@ jobs:
         if: always()
         with:
           name: pm-texts-${{ github.run_id }}
-          path: output/pm_texts/
+          path: output/pm_texts/pm_done_*.json  # marker only (no numbers, names, streets or texts): pm-check reads it
           if-no-files-found: ignore
           retention-days: 4  # security: seller data in artifacts; keep only as long as a job reads it (pm-check reads the previous business day)
 
@@ -252,7 +245,7 @@ jobs:
         if: always()
         with:
           name: audit-${{ github.run_id }}
-          path: output/pm_texts/
+          path: output/pm_texts/audit_posted_*.json  # marker only: audit-check reads it
           if-no-files-found: ignore
           retention-days: 4  # security: seller data in artifacts; keep only as long as a job reads it
 

@@ -197,16 +197,6 @@ jobs:
         if: always()
         with:
           name: weekly-topup-${{ github.run_id }}
-          path: |
-            output/pm_texts/topup_plan_*
-            output/pm_texts/topup_ready_*
-            output/pm_texts/friday_drips_*
-            output/account_backups/topup_write_*
-            output/pm_texts/p1_enrich_plan_*
-            output/account_backups/p1_enrich_write_*
-            output/pm_texts/obit_dp_*
-            output/account_backups/obit_dp_write_*
-            output/pm_texts/obit_age_tags_plan_*
-            output/account_backups/obit_age_tags_*
+          path: output/pm_texts/topup_ready_*  # marker only (record ids + reasons): Monday's am-start reads it
           if-no-files-found: ignore
           retention-days: 4  # security: seller data in artifacts; keep only as long as a job reads it
