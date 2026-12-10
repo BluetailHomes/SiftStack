@@ -1848,13 +1848,16 @@ def group_inbound_calls(events: list[dict]) -> list[dict]:
         if not key or t is None:
             continue
         g = calls.setdefault(key, {"key": key, "caller": caller, "line": line, "first": t, "last": t, "names": [],
-                                   "duration": 0, "recording": None, "missed": False, "final": False})
+                                   "owners": [], "duration": 0, "recording": None, "missed": False, "final": False})
         g["first"] = min(g["first"], t)
         g["last"] = max(g["last"], t)
         o = (p.get("extra_info") or {}).get("owner") or {}
         name = " ".join(x for x in (o.get("first_name"), o.get("last_name")) if x).strip()
         if name and name not in g["names"]:
             g["names"].append(name)
+        ou = c.get("owner") or (e.get("resource") if e.get("resource_type") == "owner" else None)
+        if ou and ou not in g["owners"]:
+            g["owners"].append(ou)
         g["duration"] = max(g["duration"], int(c.get("duration") or 0))
         g["recording"] = g["recording"] or c.get("recording")
         status = (c.get("extra") or {}).get("status")
@@ -1867,17 +1870,28 @@ def group_inbound_calls(events: list[dict]) -> list[dict]:
 
 
 def call_message(g: dict) -> str:
-    who = ", ".join(g["names"][:3]) + (f" +{len(g['names']) - 3} more" if len(g["names"]) > 3 else "")
+    """The call-watch alert. It goes to the PUBLIC workflow log, Slack and Google Chat, so it carries no
+    seller name, no full caller number and no recording link (smrtPhone recording URLs play without a
+    login). The caller is shown by last 4 digits; the DataSift owner uuid finds the record (login needed).
+    Names, the full number and the recording stay in the group dict for the private callback sheet."""
+    owners = g.get("owners") or []
+    if owners:
+        who = "DataSift owner " + ", ".join(owners[:3]) + (f" +{len(owners) - 3} more" if len(owners) > 3 else "")
+    elif g.get("names"):
+        who = "in DataSift"
+    else:
+        who = "not in DataSift"
     if g["recording"]:
         outcome = "left a voicemail" if g["missed"] else f"talked {g['duration']}s"
     elif g["duration"] > 0:
         outcome = f"answered, {g['duration']}s"
     else:
         outcome = "missed call, no voicemail"
-    msg = (f"Incoming call: {fmt_phone(g['caller'])}" + (f" ({who})" if who else " (not in DataSift)")
+    last4 = _d10(g["caller"])[-4:] or "????"
+    msg = (f"Incoming call: caller …{last4} ({who})"
            + f" called {line_label(g['line'])} {fmt_phone(g['line'])} at {g['first']:%I:%M %p} — {outcome}.")
     if g["recording"]:
-        msg += f" Recording: {g['recording']}"
+        msg += " Recording is in smrtPhone (log in to play)."
     return msg
 
 

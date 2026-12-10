@@ -10,15 +10,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import pm_text_sender as pts  # noqa: E402
 
 LINE_A = pts.SMS_LINE_NUMBERS["SMS Line A"]
-CALLER = "8168534785"
+CALLER = "8165550123"   # fictional (555-01xx); never a real seller in this public repo
 
 
 def _call(utc, event="owner.call.missed", ext="x1", caller=CALLER, line=LINE_A, direction="inbound",
-          duration=0, recording=None, first="James", last="Updyke"):
-    return {"event_type": event, "timestamp": utc,
+          duration=0, recording=None, first="Jane", last="Testcase", owner="own-1"):
+    return {"event_type": event, "timestamp": utc, "resource_type": "owner", "resource": owner,
             "payload": {"call": {"direction": direction, "origin_number": caller,
                                  "destination_number": line, "external_id": ext,
-                                 "duration": duration, "recording": recording},
+                                 "duration": duration, "recording": recording, "owner": owner},
                         "extra_info": {"owner": {"first_name": first, "last_name": last}}}}
 
 
@@ -49,13 +49,13 @@ def test_line_label():
 
 def test_groups_fanout_by_call_and_merges_names():
     rows = [
-        _call("2026-10-26 15:01:00", first="James", last="Updyke"),
-        _call("2026-10-26 15:01:00", first="Mary", last="Updyke"),
-        _call("2026-10-26 15:01:00", first="James", last="Updyke"),   # same owner twice
+        _call("2026-10-26 15:01:00", first="Jane", last="Testcase"),
+        _call("2026-10-26 15:01:00", first="Mia", last="Testcase"),
+        _call("2026-10-26 15:01:00", first="Jane", last="Testcase"),   # same owner twice
     ]
     [g] = pts.group_inbound_calls(rows)
     assert g["caller"] == CALLER and g["line"] == LINE_A
-    assert g["names"] == ["James Updyke", "Mary Updyke"]
+    assert g["names"] == ["Jane Testcase", "Mia Testcase"]
     assert g["missed"] is True
 
 
@@ -85,15 +85,43 @@ def _msg(**kw):
 
 def test_message_outcomes():
     assert _msg().endswith("missed call, no voicemail.")
-    assert "left a voicemail. Recording: http://r" in _msg(recording="http://r")
+    assert "left a voicemail. Recording is in smrtPhone (log in to play)." in _msg(recording="http://r")
     assert "answered, 95s." in _msg(event="owner.call.received", duration=95)
     m = _msg()
-    assert m.startswith(f"Incoming call: {pts.fmt_phone(CALLER)} (James Updyke) called SMS Line A")
+    assert m.startswith(f"Incoming call: caller …{CALLER[-4:]} (DataSift owner own-1) called SMS Line A")
     assert "10:01 AM" in m
 
 
 def test_message_unknown_caller():
-    assert "(not in DataSift)" in _msg(first="", last="")
+    assert "(not in DataSift)" in _msg(first="", last="", owner=None)
+
+
+def test_message_in_datasift_without_owner_uuid():
+    assert "(in DataSift)" in _msg(owner=None)
+
+
+def test_message_never_leaks_name_number_or_recording():
+    """The alert goes to the public workflow log, Slack and Chat (12-09 privacy fix)."""
+    url = "https://rec.smrtphone.io/abc-0123456789abcdef.mp3"
+    for kw in ({}, {"recording": url}, {"recording": url, "event": "owner.call.received", "duration": 80},
+               {"owner": None}, {"first": "", "last": "", "owner": None}):
+        m = _msg(**kw)
+        assert "Jane" not in m and "Testcase" not in m
+        assert url not in m and "rec.smrtphone.io" not in m and "http" not in m
+        assert CALLER not in m and pts.fmt_phone(CALLER) not in m and CALLER[:6] not in m
+
+
+def test_message_lists_up_to_three_owners():
+    rows = [_call("2026-10-26 15:01:00", owner=f"own-{i}", first=f"N{i}") for i in range(5)]
+    [g] = pts.group_inbound_calls(rows)
+    assert g["owners"] == [f"own-{i}" for i in range(5)]
+    assert "DataSift owner own-0, own-1, own-2 +2 more" in pts.call_message(g)
+
+
+def test_group_keeps_private_fields_for_callback_sheet():
+    """daily_callbacks (private Doc) still gets names, the full number and the recording."""
+    [g] = pts.group_inbound_calls([_call("2026-10-26 15:01:00", recording="http://r")])
+    assert g["names"] == ["Jane Testcase"] and g["caller"] == CALLER and g["recording"] == "http://r"
 
 
 # ---------------------------------------------------------- fetch_events_since
@@ -136,7 +164,9 @@ def test_no_post_prints_only(monkeypatch, capsys):
     chat, slack = _run([_call("2026-10-26 15:02:00")], NOW, monkeypatch, no_post=True)
     chat.assert_not_called()
     slack.assert_not_called()
-    assert "CALL: Incoming call" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "CALL: Incoming call: caller …" in out
+    assert "Testcase" not in out and pts.fmt_phone(CALLER) not in out
 
 
 # ------------------------------------------------------- run_call_watch --state
