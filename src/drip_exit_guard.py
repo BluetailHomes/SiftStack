@@ -20,7 +20,9 @@ What it does
    (b) in any status other than `prospecting` / no status, plus (c) records
    flagged DNC/opt-out and (d) prospecting records whose PRIMARY phone is
    marked Wrong/Dead (the drip texts the primary phone; a not-the-owner
-   reply leaves status at prospecting, so (a)/(b) never catch it).
+   reply leaves status at prospecting, so (a)/(b) never catch it), plus (e) any
+   record carrying a holding-cohort "HOLD ..." tag, in any tag and any status
+   (CEO-1211-TXT A1, 2026-12-11).
 2. For each, read its drip history (`/drip-campaign-history/by-property/`).
 3. DELETE every history row that is still `running`. Deleting the row is
    what the UI's "Remove from campaign" does; verified live 2026-10-16.
@@ -106,6 +108,45 @@ def tag_uuids(key: str, titles: list[str]) -> list[str]:
     if missing:
         LOG.warning("Tags not found in account, ignoring: %s", missing)
     return [by_title[t] for t in titles if t in by_title]
+
+
+def hold_tag_uuids(key: str) -> list[str]:
+    """Every holding-cohort tag in the account ("HOLD ..." titles, pm_text_sender.is_hold_tag).
+    Matched by title prefix so a new HOLD cohort is guarded without a code change (CEO-1211-TXT A1)."""
+    import pm_text_sender as pts
+    rows = _get(key, "/api/internal/tag/?offset=0&limit=10000&ordering=title")
+    rows = rows.get("results", rows)
+    return [t["uuid"] for t in rows if pts.is_hold_tag(t.get("title")) and t.get("uuid")]
+
+
+HOLD_REASON = "HOLD tag"
+
+
+def untagged_running_drips(key: str, guarded_titles: list[str]) -> list[str]:
+    """A2 fail-closed report (CEO-1211-TXT, f5 option c): property uuids with a RUNNING drip but none of
+    the guarded tags, so the status/DNC/wrong-phone checks above never look at them. Report only, no
+    removal: a texting cohort's tag must be added to DRIP_GUARD_TAGS before its first enrollment.
+    The account's drip-history list is small (382 rows on 2026-12-11), so this is a few GETs a run."""
+    import pm_text_sender as pts
+    want = {pts._tag_key(t) for t in guarded_titles}
+    running, off = [], 0
+    while True:
+        r = _get(key, f"/api/internal/drip-campaign-history/?limit=100&offset={off}")
+        rows = (r.get("results") if isinstance(r, dict) else r) or []
+        for h in rows:
+            if h.get("status") == "running":
+                p = h.get("property")
+                running.append(p.get("uuid") if isinstance(p, dict) else p)
+        off += 100
+        if not (isinstance(r, dict) and r.get("next")) or not rows or off > 20000:
+            break
+    out = []
+    for pu in dict.fromkeys(u for u in running if u):
+        det = _get(key, f"/api/internal/property/{pu}/")
+        titles = {pts._tag_key(t if isinstance(t, str) else (t or {}).get("title")) for t in det.get("tags") or []}
+        if not titles & want:
+            out.append(pu)
+    return out
 
 
 def search_records(key: str, must: dict, limit: int = 200) -> list[dict]:
@@ -329,6 +370,23 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
                 rows.append(r)
         except Exception as e:  # noqa: BLE001
             LOG.warning("opt-out search failed for %s: %s", extra, e)
+    # HOLD safety net (CEO-1211-TXT A1, 2026-12-11): a record in ANY holding cohort ("HOLD ..." tag)
+    # gets no automated texts, whatever its status and whether or not it carries a guarded tag. A HOLD
+    # added while a drip is running removes the drip before its next scheduled text (one text a day,
+    # 5-minute guard). Not cached as phone_ok; only the no-running-drip result is cached, keyed on status.
+    try:
+        huuids = hold_tag_uuids(key)
+        if not huuids:
+            LOG.warning("no HOLD tags found in the account; HOLD safety net has nothing to check")
+        for r in (search_records(key, {"any_tags": huuids}, limit=1000) if huuids else []):
+            if r["uuid"] in seen:
+                continue
+            r["_reason"] = HOLD_REASON
+            seen.add(r["uuid"])
+            rows.append(r)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("HOLD search failed: %s", e)
+        stats["hold_unread"] = 1
     # Primary phone marked WRONG/DEAD while the record is still prospecting: the drip texts the
     # primary phone, so it would keep texting a number a human (or the auto-responder's draft)
     # already said is not the owner. Search rows do not carry phone statuses reliably, so each
@@ -406,6 +464,15 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
                 stats["failed"] += 1
                 LOG.error("Failed to remove %s (%s)", pu, label)
     stats["cached"] = cache.hits
+    try:
+        loose = untagged_running_drips(key, tags)
+        stats["untagged_running"] = len(loose)
+        if loose:
+            LOG.warning("UNGUARDED DRIPS: %d running drip(s) on records with none of the guarded tags %s "
+                        "(add the cohort tag to DRIP_GUARD_TAGS): %s", len(loose), tags, ", ".join(u[:8] for u in loose[:25]))
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("untagged-drip report failed: %s", e)
+        stats["untagged_unread"] = 1
     if stats["deferred"]:
         LOG.warning("time budget (%ss) reached: %d checks deferred to the next run", BUDGET, stats["deferred"])
     return stats
