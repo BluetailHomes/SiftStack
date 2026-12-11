@@ -621,8 +621,13 @@ def phase_finishlist(ctx: Ctx):
     ctx.say(f"  record read-back: {FINISH_LIST!r} on first record = {FINISH_LIST in (full.get('lists') or [])}")
 
 
-SHORTLIST_STREETS = ("4207 E 35Th St", "4106 Norledge Ave", "4840 Blue Ridge Blvd",
-                     "9200 E 66Th Ter", "505 Ne Olympic Ct", "3462 S 151St Ave E")
+# The 6 legacy records kept for finish-out, by DataSift property uuid (no addresses in a public repo).
+SHORTLIST_UUIDS = ("2765a304-ff51-4d25-a7d4-c4f075a134fd",
+                   "0f8059bf-fb05-40a3-a23f-ae87f5783a19",
+                   "99b86f8d-f95c-4edc-bd43-d1fa6e6b5d1f",
+                   "a77bd0ba-a3ae-4332-8ac0-7c27904cb9ad",
+                   "f2e137b4-84eb-442a-b9d1-d0e28dc11b3f",
+                   "82564161-cbc5-4047-8017-2694f6bb0dc8")
 
 
 def _bulk(ctx: Ctx, route: str, must: dict, uuids: list[str], key: str, titles: list[str]) -> int:
@@ -637,19 +642,19 @@ def _bulk(ctx: Ctx, route: str, must: dict, uuids: list[str], key: str, titles: 
 
 
 def phase_shortlist(ctx: Ctx):
-    """Keep only SHORTLIST_STREETS in the finish-out set; archive the rest."""
+    """Keep only SHORTLIST_UUIDS in the finish-out set; archive the rest."""
     tid, lid = ctx.tags.get(FINISH_TAG), ctx.lists.get(FINISH_LIST)
     rows = ctx.api.rows({"any_tags": [tid]})
     keep, drop = [], []
     for r in rows:
         full = ctx.api.call(f"/api/internal/property/{r['uuid']}/")
         st = ((full.get("address") or {}).get("street") or "").strip()
-        (keep if st in SHORTLIST_STREETS else drop).append((r["uuid"], st, full.get("status")))
+        (keep if r["uuid"] in SHORTLIST_UUIDS else drop).append((r["uuid"], st, full.get("status")))
     ctx.say(f"finish-out set: {len(rows)} -> keep {len(keep)}, archive {len(drop)}")
     for u, st, s in keep: ctx.say(f"  keep    {st:28} {s}")
-    missing = set(SHORTLIST_STREETS) - {st for _, st, _ in keep}
+    missing = set(SHORTLIST_UUIDS) - {u for u, _, _ in keep}
     if missing:
-        ctx.say(f"  !! shortlist streets not found: {missing}"); return
+        ctx.say(f"  !! shortlist records not found: {sorted(missing)}"); return
     if not ctx.commit:
         return
     if not ctx.ensure_status_active(ARCHIVE_STATUS): return
@@ -747,7 +752,7 @@ def phase_requalify(ctx: Ctx):
             print(f"  ... {i}/{len(rows)}")
         uid, a = r["uuid"], r.get("address") or {}
         street = a.get("street") or ""
-        short = street in SHORTLIST_STREETS
+        short = uid in SHORTLIST_UUIDS
         full = ctx.api.call(f"/api/internal/property/{uid}/")
         logs = property_logs(ctx.api, uid)
         sig, last, ni, pre = _signals(logs)
