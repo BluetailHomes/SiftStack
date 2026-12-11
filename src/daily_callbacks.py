@@ -8,8 +8,10 @@ Finds, since 00:00 CT on the previous business day:
   - answered outbound calls by the caller of 45s+ with no disposition and no note after.
 Drops anything already followed up (a later call or manual text on the record), numbers
 marked DNC, and owners who opted out. Deep Prospecting / DP Review records are listed
-under "Not for you". Recordings are transcribed (OpenRouter, gemini-2.5-pro) only for
-voicemails and the 45s+ calls, to tell a real person from a greeting.
+under "Not for you". Recordings are NOT transcribed by default (CEO-1211-RECPOL, 2026-12-11: no
+external AI transcription or processing of recordings without Kaycie's separate authorization).
+--transcribe opts in, and is refused unless RECORDING_TRANSCRIBE_APPROVED is "true"; then voicemails
+and the 45s+ calls go to OpenRouter (gemini-2.5-pro) to tell a real person from a greeting.
 
 Writes callbacks.json + rahaf_callbacks.html to --out. Creates one DataSift task per
 record for Rahaf only when CALLBACK_TASKS_LIVE is "true" AND --create-tasks is passed;
@@ -18,10 +20,12 @@ another. The page is republished to https://claude.ai/artifact/NW2HC42ioN3wheVpw
 the cloud routine that runs this (the script can't publish artifacts itself).
 
     python src/daily_callbacks.py --out output/callbacks            # dry run, today
-    python src/daily_callbacks.py --since 2026-11-05 --no-transcribe
+    python src/daily_callbacks.py --since 2026-11-05                 # never transcribes by default
+    RECORDING_TRANSCRIBE_APPROVED=true python src/daily_callbacks.py --transcribe   # only with authorization
     python src/daily_callbacks.py --create-tasks                     # needs CALLBACK_TASKS_LIVE=true
 
-Env: REISIFT_API_KEY, OPENROUTER_API_KEY (transcripts), CALLBACK_TASKS_LIVE.
+Env: REISIFT_API_KEY, CALLBACK_TASKS_LIVE; for --transcribe only: RECORDING_TRANSCRIBE_APPROVED=true and
+OPENROUTER_API_KEY.
 urllib only (the cloud environment has no requests).
 """
 from __future__ import annotations
@@ -402,20 +406,36 @@ def create_tasks(api: p.Sift, data: dict) -> list[dict]:
     return made
 
 
+def resolve_transcribe_key(requested: bool) -> str | None:
+    """The OpenRouter key to transcribe with, or None (the default). CEO-1211-RECPOL: recordings are never
+    sent to an external AI service unless transcription was requested AND RECORDING_TRANSCRIBE_APPROVED is
+    "true" (Kaycie's separate authorization)."""
+    if not requested:
+        return None
+    if (p._env("RECORDING_TRANSCRIBE_APPROVED") or "").lower() != "true":
+        print("--transcribe refused: RECORDING_TRANSCRIBE_APPROVED is not 'true' (CEO-1211-RECPOL); "
+              "voicemails are listed without transcripts", file=sys.stderr)
+        return None
+    key = p._env("OPENROUTER_API_KEY") or None
+    if not key:
+        print("OPENROUTER_API_KEY missing: voicemails will be listed without transcripts", file=sys.stderr)
+    return key
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--since", help="YYYY-MM-DD (CT) to start from; default 00:00 of the previous business day")
     ap.add_argument("--out", default=str(p.ROOT / "output" / "callbacks"))
-    ap.add_argument("--no-transcribe", action="store_true")
+    ap.add_argument("--transcribe", action="store_true",
+                    help="send recordings to OpenRouter for transcripts (refused unless RECORDING_TRANSCRIBE_APPROVED=true)")
+    ap.add_argument("--no-transcribe", action="store_true", help="kept for old callers; no transcription is the default")
     ap.add_argument("--create-tasks", action="store_true", help="create DataSift tasks (also needs CALLBACK_TASKS_LIVE=true)")
     a = ap.parse_args()
     now = p.ct_now()
     start_day = dt.date.fromisoformat(a.since) if a.since else p.prev_business_day(now.date())
     start = dt.datetime.combine(start_day, dt.time(0), tzinfo=now.tzinfo)
     api = p.Sift(p._env("REISIFT_API_KEY") or sys.exit("REISIFT_API_KEY missing"))
-    key = None if a.no_transcribe else (p._env("OPENROUTER_API_KEY") or None)
-    if not a.no_transcribe and not key:
-        print("OPENROUTER_API_KEY missing: voicemails will be listed without transcripts", file=sys.stderr)
+    key = resolve_transcribe_key(a.transcribe and not a.no_transcribe)
     data = build(api, start, p.CALLER_EMAIL, key, now.date())
     live = a.create_tasks and p._env("CALLBACK_TASKS_LIVE").lower() == "true"
     data["tasks_live"] = live
