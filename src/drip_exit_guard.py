@@ -122,6 +122,15 @@ def hold_tag_uuids(key: str) -> list[str]:
 HOLD_REASON = "HOLD tag"
 
 
+def untagged_due(now: float | None = None) -> bool:
+    """Run the unguarded-drip report about once an hour: on the dispatcher's 5-minute clock that is the
+    pass in minutes :00-:04. DRIP_GUARD_UNTAGGED=always forces it (manual/dry runs), =never skips it."""
+    mode = os.environ.get("DRIP_GUARD_UNTAGGED", "hourly").lower()
+    if mode in ("always", "never"):
+        return mode == "always"
+    return time.gmtime(now if now is not None else time.time()).tm_min < 5
+
+
 def untagged_running_drips(key: str, guarded_titles: list[str]) -> list[str]:
     """A2 fail-closed report (CEO-1211-TXT, f5 option c): property uuids with a RUNNING drip but none of
     the guarded tags, so the status/DNC/wrong-phone checks above never look at them. Report only, no
@@ -464,15 +473,22 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
                 stats["failed"] += 1
                 LOG.error("Failed to remove %s (%s)", pu, label)
     stats["cached"] = cache.hits
-    try:
-        loose = untagged_running_drips(key, tags)
-        stats["untagged_running"] = len(loose)
-        if loose:
-            LOG.warning("UNGUARDED DRIPS: %d running drip(s) on records with none of the guarded tags %s "
-                        "(add the cohort tag to DRIP_GUARD_TAGS): %s", len(loose), tags, ", ".join(u[:8] for u in loose[:25]))
-    except Exception as e:  # noqa: BLE001
-        LOG.warning("untagged-drip report failed: %s", e)
-        stats["untagged_unread"] = 1
+    if untagged_due() and time.time() - t0 < BUDGET:
+        try:
+            loose = untagged_running_drips(key, tags)
+            stats["untagged_running"] = len(loose)
+            if loose:
+                msg = (f":warning: Drip exit guard: {len(loose)} running drip(s) on records with none of the guarded tags "
+                       f"({', '.join(tags)}), so status/DNC/wrong-number removal does not watch them. Add the cohort's tag "
+                       f"to DRIP_GUARD_TAGS in drip-exit-guard.yml and sms-auto-responder.yml. Records: "
+                       + ", ".join(u[:8] for u in loose[:25]))
+                LOG.warning("UNGUARDED DRIPS: %s", msg)
+                if not dry_run:
+                    import pm_text_sender as pts
+                    pts._slack(msg)
+        except Exception as e:  # noqa: BLE001
+            LOG.warning("untagged-drip report failed: %s", e)
+            stats["untagged_unread"] = 1
     if stats["deferred"]:
         LOG.warning("time budget (%ss) reached: %d checks deferred to the next run", BUDGET, stats["deferred"])
     return stats
@@ -604,6 +620,12 @@ def main() -> int:
     tags = [t.strip() for t in a.tags.split(",") if t.strip()]
     stats = run(key, tags, a.dry_run, a.state)
     LOG.info("Done: %s", stats)
+    if stats.get("hold_unread") or stats.get("untagged_unread"):
+        # Fail closed and visible (f5, 2026-12-11): a HOLD or unguarded-drip check that could not run
+        # must turn the job red, not pass silently. The next 5-minute run retries.
+        LOG.error("guard check could not run: hold_unread=%s untagged_unread=%s",
+                  stats.get("hold_unread", 0), stats.get("untagged_unread", 0))
+        return 1
     return 1 if stats["failed"] else 0
 
 

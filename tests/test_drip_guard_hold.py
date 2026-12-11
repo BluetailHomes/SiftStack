@@ -71,3 +71,34 @@ def test_untagged_running_drips_reports_only_unguarded(monkeypatch):
         return det[path.rstrip("/").split("/")[-1]]
     monkeypatch.setattr(g, "_get", get)
     assert g.untagged_running_drips("k", ["priority 1", "Obituary P1"]) == ["pB"]
+
+
+def test_untagged_due_hourly_and_overrides(monkeypatch):
+    monkeypatch.delenv("DRIP_GUARD_UNTAGGED", raising=False)
+    assert g.untagged_due(3 * 60) and not g.untagged_due(7 * 60)          # 00:03 yes, 00:07 no
+    monkeypatch.setenv("DRIP_GUARD_UNTAGGED", "always")
+    assert g.untagged_due(7 * 60)
+    monkeypatch.setenv("DRIP_GUARD_UNTAGGED", "never")
+    assert not g.untagged_due(3 * 60)
+
+
+def test_main_fails_closed_when_hold_check_unread(monkeypatch):
+    monkeypatch.setenv("REISIFT_API_KEY", "k")
+    monkeypatch.setattr(sys, "argv", ["drip_exit_guard.py"])
+    monkeypatch.setattr(g, "run", lambda *a, **k: {"failed": 0, "hold_unread": 1})
+    assert g.main() == 1
+    monkeypatch.setattr(g, "run", lambda *a, **k: {"failed": 0})
+    assert g.main() == 0
+
+
+def test_unguarded_drips_alert_posts_when_live(monkeypatch):
+    import pm_text_sender as pts
+    posted = []
+    _wire(monkeypatch, {}, {}, [])
+    monkeypatch.setenv("DRIP_GUARD_UNTAGGED", "always")
+    monkeypatch.setattr(g, "untagged_running_drips", lambda key, tags: ["abcdef1234"])
+    monkeypatch.setattr(pts, "_slack", lambda m: posted.append(m) or True)
+    st = g._run("k", ["Priority 1"], dry_run=True, cache=g._Cache(None))
+    assert st["untagged_running"] == 1 and posted == []                   # dry run: log only
+    st = g._run("k", ["Priority 1"], dry_run=False, cache=g._Cache(None))
+    assert len(posted) == 1 and "abcdef12" in posted[0]
