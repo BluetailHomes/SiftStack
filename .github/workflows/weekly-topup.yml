@@ -61,6 +61,11 @@ on:
         type: boolean
         default: false
 
+# Public repo = public logs: mask phones, emails and street addresses in every Python step's output
+# (.github/log_privacy/sitecustomize.py). 69, 2026-12-10.
+env:
+  PYTHONPATH: .github/log_privacy
+
 jobs:
   weekly-topup:
     runs-on: ubuntu-latest

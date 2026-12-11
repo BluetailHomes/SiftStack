@@ -370,8 +370,7 @@ def report(p: dict, res: dict | None, live: bool, max_trace: int, max_score: int
         if res.get("capped"):
             lines.append("Capped this run: " + res["capped"])
     if p["entities"]:
-        sample = ", ".join(sorted({e["owner"] for e in p["entities"]})[:8])
-        lines.append(f"Not traced (needs a person / decision-maker): {len(p['entities'])}, e.g. {sample}")
+        lines.append(f"Not traced (needs a person / decision-maker): {len(p['entities'])} (owner names not logged: public repo)")
     return "\n".join(lines)
 
 

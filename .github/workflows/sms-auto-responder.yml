@@ -25,6 +25,11 @@ concurrency:
   group: sms-auto-responder
   cancel-in-progress: false
 
+# Public repo = public logs: mask phones, emails and street addresses in every Python step's output
+# (.github/log_privacy/sitecustomize.py). 69, 2026-12-10.
+env:
+  PYTHONPATH: .github/log_privacy
+
 jobs:
   respond:
     runs-on: ubuntu-latest
