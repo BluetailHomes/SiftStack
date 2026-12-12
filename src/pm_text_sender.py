@@ -1673,15 +1673,20 @@ def _slack(text: str, chunk: int = 3500) -> bool:
 # Every smrtPhone number we text from. line-watch counts today's sends per line and
 # alerts once when a line crosses 20 (then again at 25, 30, ...) so nobody keeps
 # texting from it and risks the carrier spam flag.
-OUR_LINES = {
-    "8162545235", "8169553316", "8167889952", "8166084051", "8167100226",
-    "8167100554", "8167889485", "8167595422", "8167100448", "8167100146",
-    "8169553574", "8167889386", "5054941645", "4057641708", "5055201714",
-    "8168971724", "8168971637",
-    "8166833277", "8166669978", "8169553059", "8163291107", "8166436610", "8169553022",
-    "8169553401", "8169680577", "8167100239",   # legacy KC overflow drip lines (2026-11-16)
-    "3146960848", "3149408613", "3149408544", "3148972873", "3149408717", "3148181955",   # St. Louis STL1-6 (2026-11-29)
-}
+# Lines Bluetail owns (recognition only: our own tests, per-line counts, inbound-call watch).
+# Full numbers are kept out of this public repo (Kaycie's rule): they come from the OUR_LINES
+# repo secret on GitHub Actions, or OUR_LINES= in the local .env (comma list). Last 4 for reference:
+#   morning A-E ..5235 ..3316 ..9952 ..1724 ..1637 | F-K ..3277 ..9978 ..3059 ..1107 ..6610 ..3022
+#   afternoon ..4051 ..0226 ..0554 | call ..9485 ..5422 ..0448 ..0146 ..3574 ..9386 ..1645
+#   legacy OK/NM ..1708 ..1714 | KC overflow ..3401 ..0577 ..0239 (11-16)
+#   STL1-6 ..0848 ..8613 ..8544 ..2873 ..8717 ..1955 (11-29) | OK local ..1896 ..9101 ..1734 ..4156 (12-12)
+OUR_LINES = frozenset(d for d in (_d10(x) for x in _env("OUR_LINES").split(",")) if len(d) == 10)
+
+
+def require_our_lines() -> None:
+    """Refuse to run a line/call watch with no lines configured (it would quietly see nothing)."""
+    if not OUR_LINES:
+        raise SystemExit("OUR_LINES is not set (repo secret OUR_LINES / local .env): no lines to watch")
 LINE_ALERT_AT = 20
 LINE_ALERT_STEP = 5
 
@@ -1771,6 +1776,7 @@ def run_line_watch(args) -> int:
     """With --state (2026-11-17), remembers the highest level alerted per line today, so a skipped
     or late run still alerts once (at the current level) instead of missing the crossing. Without
     state, or on the first stateful run of a day, it falls back to the last-N-minutes window."""
+    require_our_lines()
     now = ct_now()
     state_path = getattr(args, "state", None)
     if args.day:
@@ -1924,6 +1930,7 @@ def run_call_watch(args) -> int:
     2-minute overlap, at most 12 hours) and skips calls already posted, so a skipped or late
     dispatcher run no longer loses calls and the overlap no longer double-posts one. Calls
     overnight (the dispatcher stops at 10:55 PM) post with the first run next morning."""
+    require_our_lines()
     now = ct_now()
     state_path = None if args.day else getattr(args, "state", None)
     st = _load_watch_state(state_path)
