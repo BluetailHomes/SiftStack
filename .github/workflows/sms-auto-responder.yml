@@ -109,7 +109,7 @@ jobs:
         env:
           REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-          DRIP_GUARD_TAGS: "Priority 1,Legacy Reopen Texts 2026-11-16,Legacy Reopen Texts 2026-11-23,Obituary P1"
+          DRIP_GUARD_TAGS: "Priority 1,Legacy Reopen Texts 2026-11-16,Legacy Reopen Texts 2026-11-23,Obituary P1,NATL Cohort"
           # Fit the whole job in the 5-minute dispatch interval (2026-12-13): at 330 s the job ran ~10 min,
           # so every other dispatch queued and was cancelled and replies waited up to ~15 min. Deferred
           # checks are cached and resume next run; HOLD/opt-out/wrong-primary rows are checked first.
