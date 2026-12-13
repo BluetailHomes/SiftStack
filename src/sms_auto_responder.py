@@ -234,15 +234,29 @@ class DataSift:
                             "verified": phone.get("verified", False)}]}
         return self._req("POST", f"{BASE}/owner/{owner_uuid}/upsert-phones/", json=body).status_code in (200, 201)
 
-    def feed(self, since: dt.datetime, max_pages: int = 30) -> list[dict]:
-        """Account-wide log feed, newest first, cursor-paginated. Returns inbound SMS events since `since`."""
+    # 300 pages = 30,000 events. 30 pages (3,000) was too few: a cohort add logged 3,950 events in
+    # 5 minutes on 12-12, which would push an earlier STOP out of reach for good (f5, 2026-12-13).
+    FEED_MAX_PAGES = 300
+    FEED_BUDGET_S = 150   # stay well inside the 5-minute step limit; past it, stop and alert instead
+
+    def feed(self, since: dt.datetime, max_pages: int | None = None) -> list[dict]:
+        """Account-wide log feed, newest first, cursor-paginated. Returns inbound SMS events since `since`.
+        Sets self.feed_truncated when the page cap ran out before reaching `since` (texts may be unread)."""
         out, cursor = [], None
-        for _ in range(max_pages):
+        self.feed_truncated = False
+        t0 = time.monotonic()
+        for _ in range(max_pages or self.FEED_MAX_PAGES):
+            if time.monotonic() - t0 > self.FEED_BUDGET_S:
+                self.feed_truncated = True
+                return out
             params = {"limit": 100}
             if cursor:
                 params["cursor"] = cursor
             page = self.get("/property/logs/", **params)
-            res = page.get("results", [])
+            if "results" not in page:   # error page (get() returns {}): don't treat it as the end
+                self.feed_truncated = True
+                return out
+            res = page["results"]
             if not res:
                 break
             for e in res:
@@ -254,6 +268,8 @@ class DataSift:
             cursor = page.get("next_cursor")
             if not cursor:
                 break
+        else:
+            self.feed_truncated = True
         return out
 
     def sent_from_line(self, line: str, since: dt.datetime, until: dt.datetime, max_pages: int = 60) -> list[dict]:
@@ -948,6 +964,13 @@ def main() -> int:
     since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=a.since_minutes)
     events = ds.feed(since)
     log.info("inbound texts since %s: %d", since.strftime("%H:%M UTC"), len(events))
+    if getattr(ds, "feed_truncated", False):
+        # Fail visible: older inbound texts (a STOP among them) were not read this run.
+        log.error("inbound feed cap (%d pages / %ds) reached before %s: older texts were NOT read",
+                  ds.FEED_MAX_PAGES, ds.FEED_BUDGET_S, since.strftime("%H:%M UTC"))
+        slack(f":warning: SMS responder: the DataSift log feed hit its {ds.FEED_MAX_PAGES}-page / {ds.FEED_BUDGET_S}s cap before "
+              f"{since.strftime('%H:%M UTC')}. Inbound texts older than the cap were not read this run; "
+              "check recent replies (STOPs especially) by hand.", needs_human=True)
     results = []
     seen = load_seen(a.state)
     for ev in sorted(events, key=lambda e: e["timestamp"]):
