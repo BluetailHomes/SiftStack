@@ -130,6 +130,90 @@ def no_text_day(day: str | dt.date) -> str | None:
     return NO_TEXT_DAYS.get(day.isoformat() if isinstance(day, dt.date) else day)
 
 
+# ----------------------------------------------------------------- business days (CEO-1214-WKDAY/HOLIDAY)
+def _nth_weekday(y: int, month: int, weekday: int, n: int) -> dt.date:
+    """n-th `weekday` (Mon=0) of the month; n=-1 = the last one."""
+    if n > 0:
+        d = dt.date(y, month, 1)
+        return d + dt.timedelta(days=(weekday - d.weekday()) % 7 + 7 * (n - 1))
+    d = dt.date(y + (month == 12), month % 12 + 1, 1) - dt.timedelta(days=1)
+    return d - dt.timedelta(days=(d.weekday() - weekday) % 7)
+
+
+def send_holidays(year: int) -> dict[dt.date, str]:
+    """The 6 non-send days (Kaycie, CEO-1214-HOLIDAY), computed per year. Other holidays send normally.
+    On the actual date only: one that falls on a weekend changes nothing (weekends never send)."""
+    return {dt.date(year, 1, 1): "New Year's Day", _nth_weekday(year, 5, 0, -1): "Memorial Day",
+            dt.date(year, 7, 4): "Independence Day", _nth_weekday(year, 9, 0, 1): "Labor Day",
+            _nth_weekday(year, 11, 3, 4): "Thanksgiving", dt.date(year, 12, 25): "Christmas"}
+
+
+def is_send_day(d: dt.date) -> bool:
+    """A weekday that is not one of the 6 holidays and not a NO_TEXT_DAYS date."""
+    return d.weekday() < 5 and d not in send_holidays(d.year) and not no_text_day(d)
+
+
+def send_days(start: dt.date, n: int = 5) -> list[dt.date]:
+    """The first n send days from `start` (inclusive): a drip started that day sends on exactly these."""
+    out, d = [], start
+    while len(out) < n:
+        if is_send_day(d):
+            out.append(d)
+        d += dt.timedelta(days=1)
+    return out
+
+
+def gap_pattern(start: dt.date, n: int = 5) -> str:
+    """Calendar-day gaps between the n send days from `start`, e.g. Mon '1-1-1-1', Tue '1-1-1-3'.
+    Only meaningful when `start` itself is a send day (am-start starts nothing otherwise)."""
+    days = send_days(start, n)
+    return "-".join(str((b - a).days) for a, b in zip(days, days[1:]))
+
+
+MASTER_PATTERN = "1-1-1-1"
+PATTERN_TAG_PREFIX = "Start Gaps "
+
+
+def pattern_tag(pattern: str) -> str:
+    return PATTERN_TAG_PREFIX + pattern
+
+
+def pattern_title(master_title: str, pattern: str) -> str:
+    """Generated drip/sequence title: the master's title plus the gap pattern, e.g. '... - Line SB1 [1-1-1-3]'."""
+    return f"{master_title} [{pattern}]"
+
+
+def pattern_actions(master_actions: list[dict], pattern: str) -> list[dict]:
+    """The master 5-day drip's steps with only the day delays between sends replaced by `pattern`.
+    Texts, origin numbers, step types and the opening delay stay byte-identical. Raises ValueError if
+    the master is not [opening delay, send, (1-day delay, send) x4]: never guess on a changed master."""
+    gaps = [int(x) for x in pattern.split("-")]
+    steps = sorted(master_actions, key=lambda a: a.get("order", 0))
+    kinds = [a.get("type") for a in steps]
+    if kinds != ["delay", "send_sms"] + ["delay", "send_sms"] * (DRIP_SENDS - 1) or len(gaps) != DRIP_SENDS - 1:
+        raise ValueError(f"master drip is not a {DRIP_SENDS}-send day drip: {kinds}")
+    out, gi = [], 0
+    for i, a in enumerate(steps):
+        b = {"type": a["type"], "order": a.get("order", i), "details": dict(a.get("details") or {})}
+        if a["type"] == "delay" and i > 0:
+            if b["details"].get("unit") != "days" or int(b["details"].get("amount") or 0) != 1:
+                raise ValueError(f"master drip step {i} is not a 1-day delay: {b['details']}")
+            b["details"]["amount"] = gaps[gi]
+            gi += 1
+        out.append(b)
+    return out
+
+
+def drip_texts(actions: list[dict]) -> list[str]:
+    return [(a.get("details") or {}).get("message") for a in sorted(actions, key=lambda a: a.get("order", 0))
+            if a.get("type") == "send_sms"]
+
+
+def drip_gaps(actions: list[dict]) -> str:
+    steps = sorted(actions, key=lambda a: a.get("order", 0))
+    return "-".join(str((a.get("details") or {}).get("amount")) for i, a in enumerate(steps) if a.get("type") == "delay" and i > 0)
+
+
 def ct_now() -> dt.datetime:
     u = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
     return (u + _central_offset(u)).replace(tzinfo=dt.timezone(_central_offset(u)))
@@ -708,6 +792,7 @@ _SEQ_LINE: dict[str, str] = {}
 def drip_line(h: dict) -> str | None:
     """'SMS Line C' for a 5-day prospecting drip history, None for any other drip."""
     src = (((h.get("details") or {}).get("event_extra_info") or {}).get("source") or {}).get("title") or ""
+    src = re.sub(r" \[\d+(?:-\d+)+\]$", "", src)   # generated gap-pattern sequence -> its master's title
     if src in _SEQ_LINE:
         return _SEQ_LINE[src]
     m = _DRIP_LINE_RE.search(src)
@@ -1223,6 +1308,106 @@ def extend_line_registry(api, held=None) -> list[str]:
     return added
 
 
+def set_pattern_tag(api, u: str, pattern: str) -> None:
+    """Leave exactly one gap-pattern tag on the record, today's, so it matches exactly one sequence
+    (a restarted or reopened record may still carry an earlier start's tag). Per-record calls only."""
+    det = api.call(f"/api/internal/property/{u}/")
+    tags = [t if isinstance(t, str) else (t or {}).get("title") or "" for t in (det.get("tags") or [])]
+    old = [t for t in tags if t.startswith(PATTERN_TAG_PREFIX) and t != pattern_tag(pattern)]
+    if old:
+        api.call(f"/api/internal/property/{u}/remove-tags/", "POST", {"tags": old})
+    if pattern_tag(pattern) not in tags:
+        api.call(f"/api/internal/property/{u}/", "PATCH", {"tags": [pattern_tag(pattern)]})   # append-only, by title
+
+
+def ensure_pattern(api, line_tag: str, pattern: str, live: bool, reg: dict | None = None) -> dict:
+    """Make sure `line_tag` can start a record on gap `pattern` (CEO-1214-WKDAY): the tag
+    'Start Gaps <pattern>', a drip generated from the line's master 5-day drip (texts byte-identical,
+    only the day delays differ) and a sequence (master's conditions + has_all [pattern tag]) that runs it.
+    For the master pattern the line's own sequence gains has_all [Start Gaps 1-1-1-1] instead, so a
+    record never matches two sequences. Idempotent: existing objects are verified, never edited (an
+    existing generated drip that differs is an error). Dry run (live=False) only reports what it would
+    create. Returns {ok, why, created: [...], drip, seq}."""
+    import line_registry
+    reg = reg if reg is not None else line_registry.discover(api)
+    if line_tag not in reg:
+        return {"ok": False, "why": f"{line_tag}: no master sequence/drip found", "created": []}
+    m = reg[line_tag]
+    rows = lambda r: (r.get("results") if isinstance(r, dict) else r) or []  # noqa: E731
+    drips = {d.get("title"): d for d in rows(api.call("/api/internal/drip-campaigns/?limit=500"))}
+    seqs = {q.get("title"): q for q in rows(api.call("/api/internal/sequence/?limit=500"))}
+    master_drip = next((d for d in drips.values() if d.get("uuid") == m["drip"]), None)
+    master_seq = next((q for q in seqs.values() if q.get("uuid") == m["seq"]), None)
+    if not master_drip or not master_seq:
+        return {"ok": False, "why": f"{line_tag}: master drip/sequence unreadable", "created": []}
+    try:
+        want = pattern_actions(master_drip.get("actions") or [], pattern)
+    except ValueError as e:
+        return {"ok": False, "why": f"{line_tag}: {e}", "created": []}
+    created, tag_title = [], pattern_tag(pattern)
+    tags = {t.get("title"): t.get("uuid") for t in rows(api.call("/api/internal/tag/?offset=0&limit=10000&ordering=title"))}
+    if tag_title not in tags:
+        created.append(f"tag {tag_title!r}")
+        if live:
+            api.call("/api/internal/tag/", "POST", {"title": tag_title})
+            tags = {t.get("title"): t.get("uuid") for t in rows(api.call("/api/internal/tag/?offset=0&limit=10000&ordering=title"))}
+            if tag_title not in tags:
+                return {"ok": False, "why": f"tag {tag_title!r} was not created", "created": created}
+    tag_uuid = tags.get(tag_title)
+    def with_gap(conds: list[dict]) -> list[dict]:
+        """The line's has_all [line tag] condition extended to has_all [line tag, pattern tag] (one
+        condition, two values: the shape the 11-17 Resume sequences ran in production)."""
+        out, done = [], False
+        for c in conds:
+            c = json.loads(json.dumps(c))
+            pl = c.get("payload") or {}
+            if not done and c.get("condition") == "has_all" and pl.get("field") == "tags_uuid":
+                pl["values"] = list(pl.get("values") or []) + [tag_uuid]
+                done = True
+            out.append(c)
+        if not done:
+            raise ValueError("master sequence has no has_all tag condition")
+        return out
+    has_gap = lambda q: any(tag_uuid in ((c.get("payload") or {}).get("values") or []) for c in q.get("conditions") or [])  # noqa: E731
+    if pattern == MASTER_PATTERN:
+        if not has_gap(master_seq):
+            created.append(f"{line_tag}: master sequence + has_all [{tag_title}]")
+            if live:
+                conds = with_gap(master_seq.get("conditions") or [])
+                api.call(f"/api/internal/sequence/{master_seq['uuid']}/", "PATCH", {"conditions": conds})
+        return {"ok": True, "why": None, "created": created, "drip": m["drip"], "seq": m["seq"]}
+    d_title = pattern_title(master_drip.get("title") or "", pattern)
+    d = drips.get(d_title)
+    if d:
+        if drip_texts(d.get("actions") or []) != drip_texts(master_drip.get("actions") or []) or drip_gaps(d.get("actions") or []) != pattern \
+                or not d.get("active"):
+            return {"ok": False, "why": f"{d_title}: exists but texts/gaps/active differ from master (not edited)", "created": created}
+    else:
+        created.append(f"drip {d_title!r}")
+        if live:
+            api.call("/api/internal/drip-campaigns/", "POST", {"title": d_title, "folder": master_drip.get("folder"),
+                                                               "active": True, "actions": want})
+            d = {x.get("title"): x for x in rows(api.call("/api/internal/drip-campaigns/?limit=500"))}.get(d_title)
+            if not d or drip_texts(d.get("actions") or []) != drip_texts(master_drip.get("actions") or []) \
+                    or drip_gaps(d.get("actions") or []) != pattern:
+                return {"ok": False, "why": f"{d_title}: read-back does not match master", "created": created}
+    q_title = pattern_title(master_seq.get("title") or "", pattern)
+    q = seqs.get(q_title)
+    if q:
+        runs = [v for a in q.get("actions") or [] for v in (a.get("payload") or {}).get("values") or []]
+        if not has_gap(q) or (d and runs != [d.get("uuid")]) or not q.get("is_active"):
+            return {"ok": False, "why": f"{q_title}: exists but conditions/drip differ (not edited)", "created": created}
+    else:
+        created.append(f"sequence {q_title!r}")
+        if live:
+            api.call("/api/internal/sequence/", "POST", {
+                "title": q_title, "is_active": True, "folder": master_seq.get("folder"), "trigger": master_seq.get("trigger"),
+                "conditions": with_gap(master_seq.get("conditions") or []),
+                "actions": [{"action": "run-drip-campaign", "payload": {"field": "lists", "label": "run.drip.campaign",
+                                                                      "values": [d["uuid"]]}}]})
+    return {"ok": True, "why": None, "created": created, "drip": (d or {}).get("uuid"), "seq": (q or {}).get("uuid")}
+
+
 def line_capacity(started_today: int, sent_today: int, running_drips: int) -> int:
     """New records a line can still take today without risking MAX_PER_LINE texts.
     Each running drip may send today's text plus a duplicate (2), each new record its opener plus
@@ -1399,7 +1584,8 @@ def _alert(args, text: str) -> int:
 
 
 def run_am_start(args) -> int:
-    """Monday 9:50 AM: set Friday's validated Batch records to Prospecting, which starts the drip.
+    """9:50 AM on every send day (weekdays minus the 6 holidays; Mondays only before CEO-1214-WKDAY): tag the
+    validated Batch records with today's gap pattern and set them to Prospecting, which starts that pattern's drip.
     Live mode needs the Friday readiness marker and readable line capacity; otherwise it starts
     nothing and exits 1 with an alert."""
     live = bool(args.send)
@@ -1409,9 +1595,12 @@ def run_am_start(args) -> int:
         return 0
     day = now.date().isoformat()
     batch_date = args.batch_date or day
-    if live and now.weekday() != 0:
-        print(f"am-start launches new records on Mondays only (today is {now:%A}); nothing started.")
+    if live and not is_send_day(now.date()):
+        # CEO-1214-WKDAY/HOLIDAY: any weekday that is not one of the 6 holidays (was Mondays only).
+        why = send_holidays(now.year).get(now.date()) or no_text_day(now.date()) or now.strftime("%A")
+        print(f"am-start starts nothing today ({why}: not a send day).")
         return 0
+    pattern = gap_pattern(now.date())
     api = Sift(_env("REISIFT_API_KEY") or sys.exit("REISIFT_API_KEY missing"))
     marker, problem = load_ready_file(args.ready_file, batch_date)
     review_problem = review_tags_problem(api)
@@ -1482,15 +1671,32 @@ def run_am_start(args) -> int:
                 except RuntimeError as ex:
                     errors.append(f"{e['street']}: untag {str(ex)[:80]}")
     if live and (ready or r_ready):
+        # WKDAY: each line needs today's gap-pattern drip + sequence (created once, verified every run);
+        # a line whose pattern can't be confirmed starts nothing today.
+        import line_registry
+        reg = line_registry.discover(api)
+        pat_ok = {}
+        for ln in sorted({e["line"] for e in ready + r_ready}):
+            res = ensure_pattern(api, ln, pattern, live=True, reg=reg)
+            if res["created"]:
+                out.append(f"Gap pattern {pattern} for {ln}: created " + "; ".join(res["created"]))
+            pat_ok[ln] = res["ok"] and not ensure_pattern(api, ln, pattern, live=False, reg=reg)["created"]
+            if not pat_ok[ln]:
+                out.append(f":x: {ln}: gap pattern {pattern} not confirmed ({res['why'] or 'read-back'}); its records held")
+        for lst in (ready, r_ready):
+            for e in [x for x in lst if not pat_ok.get(x["line"])]:
+                lst.remove(e)
+                held.append({**e, "why": f"gap pattern {pattern} not confirmed on {e['line']}"})
         for e in ready:
             try:
+                set_pattern_tag(api, e["uuid"], pattern)
                 api.call(f"/api/internal/property/{e['uuid']}/status/", "POST", {"status": "prospecting"})
                 results.append({**e, "ok": True})
             except RuntimeError as ex:
                 results.append({**e, "ok": False, "err": str(ex)[:200]})
         for e in r_ready:
             try:
-                drip_swap.restart(api, e["uuid"])
+                drip_swap.restart(api, e["uuid"], pattern)
                 results.append({**e, "ok": True})
             except RuntimeError as ex:
                 results.append({**e, "ok": False, "err": str(ex)[:200]})

@@ -283,8 +283,11 @@ def plan_restarts(api: pts.Sift, left: dict[str, int]) -> tuple[list[dict], list
     return ready, held, errors
 
 
-def restart(api: pts.Sift, u: str) -> None:
-    """Re-fire the line's sequence: clear the status, then set Prospecting (re-enrollment verified 2026-10-19)."""
+def restart(api: pts.Sift, u: str, pattern: str | None = None) -> None:
+    """Re-fire the line's sequence: clear the status, then set Prospecting (re-enrollment verified 2026-10-19).
+    The new number starts at Text 1 on today's gap pattern (CEO-1214-WRONGNUM/WKDAY): the record carries
+    only today's 'Start Gaps' tag first, so exactly one line sequence (master or pattern) fires."""
+    pts.set_pattern_tag(api, u, pattern or pts.gap_pattern(pts.ct_now().date()))
     api.call(f"/api/internal/property/{u}/status/", "POST", {"status": None})
     api.call(f"/api/internal/property/{u}/status/", "POST", {"status": "prospecting"})
 

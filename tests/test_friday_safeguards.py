@@ -56,7 +56,8 @@ class FakeApi:
         if method != "GET":
             self.writes.append((method, path, body))
             u = path.split("/")[4]
-            self.drips.setdefault(u, []).append({"status": "running"})
+            if body == {"status": "prospecting"}:   # only Prospecting fires a sequence (a tag PATCH does not)
+                self.drips.setdefault(u, []).append({"status": "running"})
             return {}
         u = path.split("=")[-1] if "by-property" in path else path.split("/")[4]
         if u in self.fail:
@@ -444,9 +445,12 @@ def _args(**kw):
                         "ready_file": None, "slack": False, **kw})
 
 
-def test_am_start_live_does_nothing_on_non_monday():
-    with patch.object(pts, "ct_now", return_value=TUE_NOON), patch.object(pts, "Sift", side_effect=AssertionError):
-        assert pts.run_am_start(_args()) == 0
+def test_am_start_live_does_nothing_on_weekend_or_holiday():
+    # CEO-1214-WKDAY: any weekday starts (was Mondays only); weekends and the 6 holidays start nothing.
+    for when in (dt.datetime(2026, 12, 19, 9, 50, tzinfo=CST), dt.datetime(2026, 12, 25, 9, 50, tzinfo=CST),
+                 dt.datetime(2027, 5, 31, 9, 50, tzinfo=CDT)):
+        with patch.object(pts, "ct_now", return_value=when), patch.object(pts, "Sift", side_effect=AssertionError):
+            assert pts.run_am_start(_args()) == 0, when
 
 
 def test_am_start_live_without_marker_fails_closed(tmp_path):
@@ -473,9 +477,13 @@ def test_am_start_live_starts_only_marker_records_within_capacity(tmp_path):
     cap["SMS Line A"]["capacity"] = 1
     with patch.object(pts, "ct_now", return_value=MON_950), patch.object(pts, "_env", return_value="k"), \
             patch.object(pts, "Sift", return_value=api), patch.object(pts, "STATE_DIR", tmp_path), \
-            patch.object(pts, "load_capacity", return_value=cap), patch.object(pts.time, "sleep"):
+            patch.object(pts, "load_capacity", return_value=cap), patch.object(pts.time, "sleep"), \
+            patch.object(pts, "ensure_pattern", return_value={"ok": True, "why": None, "created": []}), \
+            patch("line_registry.discover", return_value={}), patch.object(pts, "extend_line_registry", return_value=[]):
         assert pts.run_am_start(_args(ready_file=mk)) == 0
-    assert api.writes == [("POST", "/api/internal/property/u1/status/", {"status": "prospecting"})]
+    # WKDAY: the record gets today's gap-pattern tag first (Mon 11-02 = master 1-1-1-1), then Prospecting
+    assert api.writes == [("PATCH", "/api/internal/property/u1/", {"tags": ["Start Gaps 1-1-1-1"]}),
+                          ("POST", "/api/internal/property/u1/status/", {"status": "prospecting"})]
     state = json.loads((tmp_path / "am_start_2026-11-02.json").read_text())
     assert [r["uuid"] for r in state["results"]] == ["u1"] and state["blocked"][0]["uuid"] == "u2"
 
@@ -612,11 +620,13 @@ def test_am_start_live_without_marker_still_restarts_drip_restart_records(tmp_pa
     api = FakeApi({"r1": _det(tags=(drip_swap.RESTART_TAG, "SMS Line A", "Priority 1"), status="prospecting")},
                   tags=FakeApi.TAGS + [{"uuid": "t-restart", "title": drip_swap.RESTART_TAG}])
     cap = {t: {"capacity": 5, "sent": 0, "running": 0, "started": 0} for t in pts.SMS_LINE_TAGS}
-    one_post = lambda a, u: a.call(f"/api/internal/property/{u}/status/", "POST", {"status": "prospecting"})  # noqa: E731
+    one_post = lambda a, u, p=None: a.call(f"/api/internal/property/{u}/status/", "POST", {"status": "prospecting"})  # noqa: E731
     with patch.object(pts, "ct_now", return_value=MON_950), patch.object(pts, "_env", return_value="k"), \
             patch.object(pts, "Sift", return_value=api), patch.object(pts, "STATE_DIR", tmp_path), \
             patch.object(pts, "load_capacity", return_value=cap), patch.object(pts.time, "sleep"), \
-            patch.object(drip_swap, "swap_live", return_value=True), patch.object(drip_swap, "restart", one_post):
+            patch.object(drip_swap, "swap_live", return_value=True), patch.object(drip_swap, "restart", one_post), \
+            patch.object(pts, "ensure_pattern", return_value={"ok": True, "why": None, "created": []}), \
+            patch("line_registry.discover", return_value={}), patch.object(pts, "extend_line_registry", return_value=[]):
         rc = pts.run_am_start(_args(ready_file=str(tmp_path / "missing.json")))
     assert rc == 1  # still exits 1: the new batch did not launch
     posts = [w for w in api.writes if w[2] == {"status": "prospecting"}]

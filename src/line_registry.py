@@ -33,6 +33,12 @@ def discover(api) -> dict[str, dict]:
         to_pros = any((c.get("payload") or {}).get("updated_to") == "prospecting" for c in conds)
         line_tags = [tags.get(u, "") for c in conds if (c.get("payload") or {}).get("field") == "tags_uuid"
                      for u in (c["payload"].get("values") or [])]
+        # WKDAY (12-14): a line's master sequence may also require "Start Gaps 1-1-1-1"; a generated
+        # pattern sequence (any other Start Gaps tag) is not a line of its own.
+        gaps = [t for t in line_tags if t.startswith(pts.PATTERN_TAG_PREFIX)]
+        line_tags = [t for t in line_tags if not t.startswith(pts.PATTERN_TAG_PREFIX)]
+        if any(g != pts.pattern_tag(pts.MASTER_PATTERN) for g in gaps):
+            continue
         if not to_pros or len(line_tags) != 1 or not line_tags[0].startswith(LINE_TAG_PREFIX):
             continue
         run = [v for a in s.get("actions") or [] if a.get("action") == "run-drip-campaign"

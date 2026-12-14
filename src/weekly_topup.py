@@ -52,7 +52,7 @@ from collections import Counter, defaultdict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pm_text_sender import (  # noqa: E402
     CALLER_EMAIL, CALLER_USER_UUID, DEEP_PROSPECTING_TAG, DP_REVIEW_TAG, POST_SEQ_HOLD_TAG, PRESET_01_TITLE, STATE_DIR, STOP_REVIEW_TAG, Sift, _all_phones,
-    _best_primary, _env, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_rows, enroll_block, is_hold_tag, load_day,
+    _best_primary, _env, is_send_day, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_rows, enroll_block, is_hold_tag, load_day,
     record_stop, review_tags_problem, PAUSED_LINES, line_capacity, MAX_PER_LINE, CAP_MARGIN, REOPEN_TAG,
 )
 import top_leads_score  # noqa: E402
@@ -123,6 +123,19 @@ def _rows(resp):
 
 def next_monday(today: dt.date) -> dt.date:
     return today + dt.timedelta(days=(7 - today.weekday()) % 7 or 7) if today.weekday() else today
+
+
+def next_start_day(now: dt.datetime) -> dt.date:
+    """The send day a batch written/validated now would start on (CEO-1214-WKDAY): today when it is a
+    send day and am-start (9:50 CT) hasn't run yet (before 9:40), else the next send day. A Friday-evening
+    run therefore still targets Monday (Tuesday when Monday is a holiday)."""
+    d = now.date()
+    if is_send_day(d) and (now.hour, now.minute) < (9, 40):
+        return d
+    d += dt.timedelta(days=1)
+    while not is_send_day(d):
+        d += dt.timedelta(days=1)
+    return d
 
 
 def line_plan(n: int) -> list[str]:
@@ -965,7 +978,7 @@ def main() -> int:
         return 0
     live = args.cmd == "apply" and args.live
     api = Sift(_env("REISIFT_API_KEY") or sys.exit("REISIFT_API_KEY missing"))
-    batch_date = args.batch_date or next_monday(ct_now().date()).isoformat()
+    batch_date = args.batch_date or next_start_day(ct_now()).isoformat()
     if args.cmd == "validate":
         idx = load_owner_index(batch_date)
         print("Owner-level index: " + ("reused from the apply step" if idx else "rebuilding from DataSift"))
