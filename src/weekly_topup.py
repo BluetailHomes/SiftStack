@@ -320,6 +320,7 @@ def load_pinned(path: str) -> dict:
 # left for replies and follow-ups (e8 12-13). Lines come from the account (line_registry.py).
 NATL_LINE_CAP = MAX_PER_LINE - CAP_MARGIN
 NATL_OVERFLOW_AREA = "816"
+NATL_GUARD_TAG = "NATL Cohort"   # in DRIP_GUARD_TAGS (both workflows) since 6900fe5
 NATL_STATUSES_OK = (None, "", "Exhausted")   # Exhausted is cleared on apply so Prospecting fires the drip
 # Enrollment order when lines run short (e8 12-13 ladder): (state, county words) in rank order.
 NATL_LADDER = [("TX", ("harris",)), ("OH", ("cuyahoga",)), ("OK", ("oklahoma", "cleveland", "canadian", "logan",
@@ -755,6 +756,8 @@ def apply(api: Sift, p: dict, batch_date: str, force: bool = False) -> str:
             uu = [r["uuid"] for r in el if r["line"] == ln]
             if uu:
                 log["tagged"][ln] = add_tags(api, uu, [batch_title, f"SMS Line {ln}"])
+        if p.get("national") and el:   # guarded tag: drip_exit_guard watches status/DNC/HOLD on these records
+            log["guard_tag"] = add_tags(api, [r["uuid"] for r in el], [NATL_GUARD_TAG])
         if reopen := [r["uuid"] for r in el if r.get("reopen")]:
             ensure_tag(api, REOPEN_TAG)
             log["reopen"] = add_tags(api, reopen, [REOPEN_TAG])
