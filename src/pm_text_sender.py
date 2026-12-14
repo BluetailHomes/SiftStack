@@ -1401,8 +1401,11 @@ def run_am_start(args) -> int:
     state_file = STATE_DIR / f"am_start_{day}.json"
     prior = json.loads(state_file.read_text(encoding="utf-8")).get("results", []) if state_file.exists() else []
     try:
-        if added := extend_line_registry(api):   # KC/OK/new lines from the account (CEO-1213-ACT)
-            print("Lines from the account: " + ", ".join(added))
+        try:   # KC/OK/new lines from the account (CEO-1213-ACT); unreadable -> only the built-in lines start
+            if added := extend_line_registry(api):
+                print("Lines from the account: " + ", ".join(added))
+        except Exception as ex:  # noqa: BLE001
+            print(f"Line registry unreadable ({str(ex)[:120]}); records on other lines are held, not started")
         capacity = load_capacity(api, Counter(r.get("line") for r in prior if r.get("ok") and r.get("line")))
     except RuntimeError as ex:
         return _alert(args, f":x: Morning start {day}: NOT launched. Line capacity unreadable ({str(ex)[:200]}). No record was changed.")
