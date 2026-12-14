@@ -141,9 +141,9 @@ REG = {"SMS Line Z9": {"drip": "dm", "seq": "sm"}}
 def test_ensure_pattern_creates_once_and_is_idempotent():
     a = FakeAcct()
     dry = pts.ensure_pattern(a, "SMS Line Z9", "1-1-1-3", live=False, reg=REG)
-    assert dry["ok"] and len(dry["created"]) == 3 and a.writes == []
+    assert dry["ok"] and len(dry["created"]) == 5 and a.writes == []   # 2 tags, master gate, drip, sequence
     res = pts.ensure_pattern(a, "SMS Line Z9", "1-1-1-3", live=True, reg=REG)
-    assert res["ok"] and len(res["created"]) == 3
+    assert res["ok"] and len(res["created"]) == 5
     d = next(x for x in a.drips if x["title"].endswith("[1-1-1-3]"))
     assert pts.drip_texts(d["actions"]) == pts.drip_texts(_master()) and pts.drip_gaps(d["actions"]) == "1-1-1-3"
     q = next(x for x in a.seqs if x["title"].endswith("[1-1-1-3]"))
@@ -219,3 +219,38 @@ def test_line_cap_holds_with_starts_every_weekday():
     for day, n in sends.items():
         assert 2 * n <= pts.MAX_PER_LINE, (day, n)
         assert day.weekday() < 5 and day not in pts.send_holidays(day.year)
+
+
+def _matches(seq, rec_tag_uuids):
+    """Does a status->Prospecting record with these tags satisfy every has_all condition of seq?"""
+    return all(set((c.get("payload") or {}).get("values") or []) <= rec_tag_uuids
+               for c in seq.get("conditions") or [] if c.get("condition") == "has_all")
+
+
+def test_non_master_pattern_gates_master_first_exactly_one_sequence_matches():
+    """f5 12-14: starting with an UNPATCHED master, a Tuesday (1-1-1-3) record must match only its
+    pattern sequence, never the master too; a Monday (1-1-1-1) record only the master."""
+    a = FakeAcct()
+    assert pts.ensure_pattern(a, "SMS Line Z9", "1-1-1-3", live=True, reg=REG)["ok"]
+    tag = {t["title"]: t["uuid"] for t in a.tags}
+    for pat in ("1-1-1-3", "1-1-1-1"):
+        rec = {"t-line", tag[f"Start Gaps {pat}"]}
+        hits = [q["title"] for q in a.seqs if _matches(q, rec)]
+        assert len(hits) == 1, (pat, hits)
+    # a record with only the line tag (no Start Gaps) starts nothing once the master is gated
+    assert [q for q in a.seqs if _matches(q, {"t-line"})] == []
+
+
+def test_pattern_held_when_master_gate_not_confirmed():
+    a = FakeAcct()
+    real = a.call
+
+    def no_patch(path, method="GET", body=None):
+        if method == "PATCH":   # DataSift silently ignores the master edit
+            a.writes.append((method, path))
+            return {}
+        return real(path, method, body)
+    a.call = no_patch
+    res = pts.ensure_pattern(a, "SMS Line Z9", "1-1-1-3", live=True, reg=REG)
+    assert not res["ok"] and "master" in res["why"]
+    assert not any(d["title"].endswith("[1-1-1-3]") for d in a.drips)   # nothing created for the pattern

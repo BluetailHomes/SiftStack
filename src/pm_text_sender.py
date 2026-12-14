@@ -1332,6 +1332,14 @@ def ensure_pattern(api, line_tag: str, pattern: str, live: bool, reg: dict | Non
     reg = reg if reg is not None else line_registry.discover(api)
     if line_tag not in reg:
         return {"ok": False, "why": f"{line_tag}: no master sequence/drip found", "created": []}
+    pre = []
+    if pattern != MASTER_PATTERN:
+        # f5 12-14: the master must require Start Gaps 1-1-1-1 BEFORE any other pattern can start, or a
+        # record tagged with another pattern would match both the master and its pattern sequence.
+        mres = ensure_pattern(api, line_tag, MASTER_PATTERN, live, reg)
+        if not mres["ok"]:
+            return {**mres, "why": f"master not gap-gated: {mres['why']}"}
+        pre = mres["created"]
     m = reg[line_tag]
     rows = lambda r: (r.get("results") if isinstance(r, dict) else r) or []  # noqa: E731
     drips = {d.get("title"): d for d in rows(api.call("/api/internal/drip-campaigns/?limit=500"))}
@@ -1362,7 +1370,9 @@ def ensure_pattern(api, line_tag: str, pattern: str, live: bool, reg: dict | Non
             c = json.loads(json.dumps(c))
             pl = c.get("payload") or {}
             if not done and c.get("condition") == "has_all" and pl.get("field") == "tags_uuid":
-                pl["values"] = list(pl.get("values") or []) + [tag_uuid]
+                gaps = {u for t, u in tags.items() if (t or "").startswith(PATTERN_TAG_PREFIX)}
+                # the master may already carry Start Gaps 1-1-1-1: a pattern sequence gets the line tag + ITS gap only
+                pl["values"] = [v for v in pl.get("values") or [] if v not in gaps] + [tag_uuid]
                 done = True
             out.append(c)
         if not done:
@@ -1375,6 +1385,10 @@ def ensure_pattern(api, line_tag: str, pattern: str, live: bool, reg: dict | Non
             if live:
                 conds = with_gap(master_seq.get("conditions") or [])
                 api.call(f"/api/internal/sequence/{master_seq['uuid']}/", "PATCH", {"conditions": conds})
+                back = next((q for q in rows(api.call("/api/internal/sequence/?limit=500")) if q.get("uuid") == m["seq"]), None)
+                if not back or not has_gap(back):
+                    return {"ok": False, "why": f"{line_tag}: master has_all [{tag_title}] not confirmed on read-back",
+                            "created": created}
         return {"ok": True, "why": None, "created": created, "drip": m["drip"], "seq": m["seq"]}
     d_title = pattern_title(master_drip.get("title") or "", pattern)
     d = drips.get(d_title)
@@ -1405,6 +1419,11 @@ def ensure_pattern(api, line_tag: str, pattern: str, live: bool, reg: dict | Non
                 "conditions": with_gap(master_seq.get("conditions") or []),
                 "actions": [{"action": "run-drip-campaign", "payload": {"field": "lists", "label": "run.drip.campaign",
                                                                       "values": [d["uuid"]]}}]})
+            q = {x.get("title"): x for x in rows(api.call("/api/internal/sequence/?limit=500"))}.get(q_title)
+            runs = [v for a in (q or {}).get("actions") or [] for v in (a.get("payload") or {}).get("values") or []]
+            if not q or not has_gap(q) or runs != [d.get("uuid")]:
+                return {"ok": False, "why": f"{q_title}: read-back does not match", "created": pre + created}
+    created = pre + created
     return {"ok": True, "why": None, "created": created, "drip": (d or {}).get("uuid"), "seq": (q or {}).get("uuid")}
 
 
