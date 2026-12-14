@@ -422,8 +422,29 @@ def registry_hit(registry, d: dict, uuid: str) -> str | None:
     return None
 
 
+# CEO market rules (e8 relay 12-13 18:10 MT): (state, county word) -> which records may enroll.
+NATL_PRESERVE_ONLY = [("OK", "tulsa"), ("MO", "clay"), ("MO", "platte"), ("MO", "cass"), ("NM", "bernalillo")]
+NATL_ESTATE_ONLY = [("MO", "jackson")]
+NATL_NONE = [("NM", "sandoval")]
+NATL_NO_LINE_AREAS = {"505"}
+
+
+def market_rule(d: dict, uuid: str, preserved: set[str], estate: set[str]) -> str | None:
+    a = d.get("address") or {}
+    st, county = (a.get("state") or "").upper(), (a.get("county") or "").lower()
+    hit = lambda rules: any(st == s_ and w in county for s_, w in rules)  # noqa: E731
+    if hit(NATL_NONE):
+        return "market rule: no new enrollment (Sandoval)"
+    if hit(NATL_PRESERVE_ONLY) and uuid not in preserved:
+        return "market rule: existing opportunities only (not on 75's preserve list)"
+    if hit(NATL_ESTATE_ONLY) and uuid not in preserved and uuid not in estate:
+        return "market rule: Jackson estate/obituary niche only"
+    return None
+
+
 def plan_national(api: Sift, uuids: list[str], lines: dict[str, dict], idx: OwnerIndex,
-                  blocked_numbers: set[str] | None = None, registry=None) -> dict:
+                  blocked_numbers: set[str] | None = None, registry=None,
+                  preserved: set[str] | None = None, estate: set[str] | None = None) -> dict:
     """Same shape as plan(): eligible (with line), mail_only, skipped counts. No rungs, no presets change."""
     blocked_numbers = blocked_numbers or set()
     skipped, cands = Counter(), []
@@ -433,7 +454,8 @@ def plan_national(api: Sift, uuids: list[str], lines: dict[str, dict], idx: Owne
         except RuntimeError as e:
             skipped["record no longer exists" if "HTTP 404" in str(e) else "record unreadable"] += 1
             continue
-        if why := national_skip_reason(d):
+        if why := national_skip_reason(d) or (market_rule(d, u, preserved, estate or set())
+                                                if preserved is not None else None):
             skipped[why] += 1
             continue
         cands.append((ladder_rank(d), i, u, d))
@@ -474,7 +496,7 @@ def plan_national(api: Sift, uuids: list[str], lines: dict[str, dict], idx: Owne
             eligible.append(rec)
         else:
             skipped["no usable Dial First/Second mobile"] += 1
-    eligible, short = assign_lines(eligible, lines)
+    eligible, short = assign_lines(eligible, {t: v for t, v in lines.items() if v["area"] not in NATL_NO_LINE_AREAS})
     if short:
         skipped["no line room this week (next Monday)"] = len(short)
     for rec in eligible:
@@ -923,6 +945,8 @@ def main() -> int:
         s.add_argument("--uuids-file", help="CSV (property_uuid, line) of a reviewed batch: take exactly those")
         s.add_argument("--national", help="comma list of files of property uuids (QUAL list, preserve list): "
                                           "the national batch, lines by area code (CEO-1213-ACT/QUAL)")
+        s.add_argument("--preserve", help="75's preserve-list file (market rules: preserve-only counties)")
+        s.add_argument("--estate", help="file(s) of estate/obituary-cohort uuids (Jackson estate-only rule)")
         s.add_argument("--hold-lines", default="", help="comma list of line tags or last-4s that take no new records")
         s.add_argument("--blocked-numbers-file", help="local file of 10-digit numbers blocked in f5's registry")
         s.add_argument("--registry", help="path to f5's suppression.py; checks data/suppression/registry.json "
@@ -971,8 +995,11 @@ def main() -> int:
                                                   "data", "suppression", "registry.json"), key=_env("SUPPRESSION_KEY"))
             sup.number_hash("0000000000", registry.key)   # fails here (no plan) if the key is missing
             print(f"Suppression registry: {sum(1 for _ in registry.active())} active entries")
-        p = plan_national(api, load_uuid_files([x.strip() for x in args.national.split(",") if x.strip()]), lines, idx,
-                          blocked, registry)
+        files = [x.strip() for x in args.national.split(",") if x.strip()]
+        preserved = set(load_uuid_files([args.preserve])) if args.preserve else None
+        estate = set(load_uuid_files([x for x in (args.estate or "").split(",") if x]))
+        p = plan_national(api, load_uuid_files(files + ([args.preserve] if args.preserve else [])), lines, idx,
+                          blocked, registry, preserved, estate)
         args.target = len(lines) * NATL_LINE_CAP
     elif args.target > len(OPEN_LINES) * LINE_CAP:
         print(f"Target {args.target} lowered to {len(OPEN_LINES) * LINE_CAP}: {len(OPEN_LINES)} open lines x {LINE_CAP} "

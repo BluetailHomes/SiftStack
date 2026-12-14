@@ -129,3 +129,14 @@ def test_am_start_gate_reopen_only_with_tag_and_no_running_drip():
 
 def test_national_cap_is_18():
     assert wt.NATL_LINE_CAP == 18
+
+
+def test_market_rules():
+    j = person(address={"state": "MO", "county": "Jackson"})
+    assert wt.market_rule(j, "u1", set(), set()).endswith("estate/obituary niche only")
+    assert wt.market_rule(j, "u1", set(), {"u1"}) is None
+    t = person(address={"state": "OK", "county": "Tulsa"})
+    assert "preserve" in wt.market_rule(t, "u2", set(), set())
+    assert wt.market_rule(t, "u2", {"u2"}, set()) is None
+    assert "Sandoval" in wt.market_rule(person(address={"state": "NM", "county": "Sandoval"}), "u3", {"u3"}, set())
+    assert wt.market_rule(person(), "u4", set(), set()) is None     # Cuyahoga: open
