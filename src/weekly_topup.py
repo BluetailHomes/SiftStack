@@ -964,7 +964,9 @@ def main() -> int:
         if args.registry:
             import importlib.util
             spec = importlib.util.spec_from_file_location("suppression", args.registry)
-            sup = importlib.util.module_from_spec(spec); spec.loader.exec_module(sup)
+            sup = importlib.util.module_from_spec(spec)
+            sys.modules["suppression"] = sup   # dataclasses need the module registered before exec
+            spec.loader.exec_module(sup)
             registry = sup.Registry(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                                   "data", "suppression", "registry.json"), key=_env("SUPPRESSION_KEY"))
             sup.number_hash("0000000000", registry.key)   # fails here (no plan) if the key is missing
