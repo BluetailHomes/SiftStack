@@ -387,11 +387,12 @@ def assign_lines(recs: list[dict], lines: dict[str, dict], cap: int = NATL_LINE_
     load = Counter()
     by_area = defaultdict(list)
     for tag, v in sorted(lines.items()):
-        by_area[v["area"]].append(tag)
+        by_area[AREA_GROUPS.get(v["area"], v["area"])].append(tag)
     every = sorted(lines)
     done, short = [], []
     for rec in recs:
         area = re.sub(r"\D", "", rec.get("best_phone") or "")[-10:][:3]
+        area = AREA_GROUPS.get(area, area)
         pick = None
         for pool in (by_area.get(area, []), by_area.get(overflow_area, []), every):
             room = [t for t in pool if load[t] < cap]
@@ -403,7 +404,7 @@ def assign_lines(recs: list[dict], lines: dict[str, dict], cap: int = NATL_LINE_
             continue
         load[pick] += 1
         rec["line"] = pick[len("SMS Line "):]
-        rec["local"] = lines[pick]["area"] == area
+        rec["local"] = AREA_GROUPS.get(lines[pick]["area"], lines[pick]["area"]) == area
         done.append(rec)
     return done, short
 
@@ -427,6 +428,8 @@ NATL_PRESERVE_ONLY = [("OK", "tulsa"), ("MO", "clay"), ("MO", "platte"), ("MO", 
 NATL_ESTATE_ONLY = [("MO", "jackson")]
 NATL_NONE = [("NM", "sandoval")]
 NATL_NO_LINE_AREAS = {"505"}
+# Area codes that overlay one market count as local to each other (Houston: 713/832/281/346).
+AREA_GROUPS = {a: "713" for a in ("713", "832", "281", "346")}
 
 
 def market_rule(d: dict, uuid: str, preserved: set[str], estate: set[str]) -> str | None:

@@ -158,3 +158,9 @@ def test_order_within_group(monkeypatch):
     monkeypatch.setattr(wt, "assign_lines", lambda recs, lines: (seen.extend(recs) or recs, []))
     p = wt.plan_national(A(), ["a", "b", "c"], {}, Idx(), order={"c": 0, "b": 1})
     assert [r["uuid"] for r in seen] == ["c", "b", "a"]
+
+
+def test_houston_overlay_is_local():
+    lines = {"SMS Line HOU4": {"area": "832"}, "SMS Line A": {"area": "816"}}
+    done, _ = wt.assign_lines([rec(1, "7135551234"), rec(2, "2815551234")], lines, cap=5)
+    assert [r["line"] for r in done] == ["HOU4", "HOU4"] and all(r["local"] for r in done)
