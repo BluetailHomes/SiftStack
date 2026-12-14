@@ -29,6 +29,7 @@ concurrency:
 # (.github/log_privacy/sitecustomize.py). 69, 2026-12-10.
 env:
   PYTHONPATH: .github/log_privacy
+  OUR_LINES: ${{ secrets.OUR_LINES }}   # our own lines, full numbers kept out of the public repo
 
 jobs:
   respond:

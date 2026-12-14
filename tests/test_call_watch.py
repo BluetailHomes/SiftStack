@@ -1,3 +1,4 @@
+import pytest
 """Tests for the inbound call watch (pm_text_sender.group_inbound_calls / call_message / run_call_watch)."""
 import datetime as dt
 import sys
@@ -10,6 +11,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import pm_text_sender as pts  # noqa: E402
 
 LINE_A = pts.SMS_LINE_NUMBERS["SMS Line A"]
+
+@pytest.fixture(autouse=True)
+def _our_lines(monkeypatch):
+    """OUR_LINES now comes from a secret/env; tests use the lines defined in code."""
+    monkeypatch.setattr(pts, "OUR_LINES", frozenset(set(pts.SMS_LINE_NUMBERS.values()) | set(pts.PM_LINES) | {pts.CALLBACK_LINE}))
+
 CALLER = "8165550123"   # fictional (555-01xx); never a real seller in this public repo
 
 

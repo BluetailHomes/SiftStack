@@ -42,18 +42,14 @@ BASE = "https://apiv2.reisift.io/api/internal"
 RULES_PATH = Path(__file__).resolve().parent.parent / "docs" / "sms_reply_rules.md"
 OUT_DIR = Path(__file__).resolve().parent.parent / "output" / "auto_responder"
 
-# Lines Bluetail owns. Inbound texts that originate from one of these are our own tests.
-DEFAULT_OUR_LINES = {
-    "8162545235", "8169553316", "8167889952",            # morning-text lines A/B/C
-    "8168971724", "8168971637",                          # morning-text lines D/E
-    "8166833277", "8166669978", "8169553059", "8163291107", "8166436610", "8169553022",  # morning-text lines F-K
-    "8166084051", "8167100226", "8167100554",            # afternoon-text lines
-    "8167889485", "8167595422", "8167100448", "8167100146",  # call lines
-    "8169553574", "8167889386", "5054941645",
-    "4057641708", "5055201714",  # legacy OK / NM lines
-    "8169553401", "8169680577", "8167100239",  # legacy KC overflow drip lines (2026-11-16)
-    "3146960848", "3149408613", "3149408544", "3148972873", "3149408717", "3148181955",  # St. Louis morning-text lines STL1-6 (2026-11-29)
-}
+# Lines Bluetail owns (recognition only: our own tests, inbound texts from these are our own tests).
+# Full numbers are kept out of this public repo (Kaycie's rule): they come from the OUR_LINES
+# repo secret on GitHub Actions, or OUR_LINES= in the local .env (comma list). Last 4 for reference:
+#   morning A-E ..5235 ..3316 ..9952 ..1724 ..1637 | F-K ..3277 ..9978 ..3059 ..1107 ..6610 ..3022
+#   afternoon ..4051 ..0226 ..0554 | call ..9485 ..5422 ..0448 ..0146 ..3574 ..9386 ..1645
+#   legacy OK/NM ..1708 ..1714 | KC overflow ..3401 ..0577 ..0239 (11-16)
+#   STL1-6 ..0848 ..8613 ..8544 ..2873 ..8717 ..1955 (11-29) | OK local ..1896 ..9101 ..1734 ..4156 (12-12)
+DEFAULT_OUR_LINES: set[str] = set()   # kept empty on purpose; see OUR_LINES above
 
 CATEGORIES_SAFE = {
     "who_is_this", "pushback", "not_owner", "wrong_number", "text_only",
@@ -960,6 +956,8 @@ def main() -> int:
     if not os.environ.get("ANTHROPIC_API_KEY"):
         log.error("ANTHROPIC_API_KEY not set"); return 2
     our_lines = set(DEFAULT_OUR_LINES) | {digits(x) for x in os.environ.get("OUR_LINES", "").split(",") if x.strip()}
+    if not our_lines:
+        log.error("OUR_LINES not set (repo secret / env): our own test texts would be drafted as seller replies"); return 2
     ds = DataSift(key); rules = load_rules()
     since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=a.since_minutes)
     events = ds.feed(since)

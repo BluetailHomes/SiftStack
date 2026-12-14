@@ -1,3 +1,4 @@
+import pytest
 """Tests for the SMS line volume watch (pm_text_sender.line_crossings / count_sent_by_line / run_line_watch)."""
 import datetime as dt
 import sys
@@ -11,6 +12,12 @@ import pm_text_sender as pts  # noqa: E402
 
 DAY = dt.date(2026, 10, 22)
 LINE_A = pts.SMS_LINE_NUMBERS["SMS Line A"]
+
+@pytest.fixture(autouse=True)
+def _our_lines(monkeypatch):
+    """OUR_LINES now comes from a secret/env; tests use the lines defined in code."""
+    monkeypatch.setattr(pts, "OUR_LINES", frozenset(set(pts.SMS_LINE_NUMBERS.values()) | set(pts.PM_LINES) | {pts.CALLBACK_LINE}))
+
 LINE_B = pts.SMS_LINE_NUMBERS["SMS Line B"]
 
 
