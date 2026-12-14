@@ -94,7 +94,8 @@ def test_build_phones_sets_tier_and_keeps_other_tags():
 def test_litigator_gets_no_dial_tier():
     out = pe.build_phones([_phone(A)], {A: _sc(99, litigator=True)}, [(B, "MOBILE")])
     assert out[0]["tags"] == [pe.LITIGATOR_TAG]
-    assert not pe._best_primary({p["number"]: p for p in out})
+    assert not pe._best_primary({p["number"]: p for p in out}, scored_only=True)
+    assert pe._best_primary({p["number"]: p for p in out}) == B   # litigator never picked; unscored B is
 
 
 def test_tracerfy_numbers_appended_once_with_type_from_trestle():

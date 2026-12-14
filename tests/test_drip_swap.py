@@ -37,10 +37,24 @@ def test_target_is_next_dial_first_second_mobile():
     assert s.swap_target(_det(), {"8165550001"}) == "8165550002"
 
 
-def test_target_skips_landline_dnc_and_dial_third():
+def test_target_skips_landline_dnc_takes_dial_third_last():
+    # CEO-1214-ENRICH: Dial Third is the last automatic choice (was never chosen before 12-14)
     det = _det(phones=[_ph("8165550001", status="WRONG"), _ph("8165550002", typ="LANDLINE"),
                        _ph("8165550003", "Dial Second", status="DNC"), _ph("8165550004", "Dial Third")])
-    assert s.swap_target(det, {"8165550001"}) is None
+    assert s.swap_target(det, {"8165550001"}) == "8165550004"
+
+
+def test_target_never_fourth_drop_or_litigator():
+    det = _det(phones=[_ph("8165550001", status="WRONG"), _ph("8165550002", "Dial Fourth"),
+                       _ph("8165550003", "Drop"), _ph("8165550004", "Litigator Risk - DNC")])
+    d = s.decide(det, [], {"hold": False}, wrong="8165550001")
+    assert s.swap_target(det, {"8165550001"}) is None and d["action"] == "remove"
+
+
+def test_target_prefers_unscored_over_third_in_native_order():
+    det = _det(phones=[_ph("8165550001", status="WRONG"), _ph("8165550002", "Dial Third"),
+                       _ph("8165550003", None), _ph("8165550004", None)])
+    assert s.swap_target(det, {"8165550001"}) == "8165550003"
 
 
 def test_target_handles_dict_tags():
@@ -72,7 +86,7 @@ def test_unreadable_logs_never_restart():
 
 
 def test_decide_remove_when_no_target():
-    det = _det(phones=[_ph("8165550001", status="WRONG"), _ph("8165550003", "Dial Third")])
+    det = _det(phones=[_ph("8165550001", status="WRONG"), _ph("8165550003", "Dial Fourth")])
     assert s.decide(det, [], NO_STOP)["action"] == "remove"
 
 
@@ -81,7 +95,10 @@ def test_decide_remove_on_stop_hold():
 
 
 def test_blocked_number_not_a_target():
-    assert s.decide(_det(), [], {**NO_STOP, "blocked": {"8165550002"}})["action"] == "remove"
+    d = s.decide(_det(), [], {**NO_STOP, "blocked": {"8165550002"}})
+    assert d["target"] == "8165550003"   # the blocked Dial Second is skipped; Dial Third is next (ENRICH)
+    det = _det(phones=[_ph("8165550001", status="WRONG"), _ph("8165550002", "Dial Second")])
+    assert s.decide(det, [], {**NO_STOP, "blocked": {"8165550002"}})["action"] == "remove"
 
 
 def test_wrong_number_excluded_before_mark_shows():

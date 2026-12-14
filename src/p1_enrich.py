@@ -99,7 +99,7 @@ def classify(d: dict) -> tuple[str, list[str]]:
     if why:
         return "skip:" + why, []
     phones = {p["number"]: p for p in ((d.get("owner") or {}).get("phones") or [])}
-    if _best_primary(phones):
+    if _best_primary(phones, scored_only=True):
         return "ready", []
     unscored = [n for n, p in phones.items() if not scored(p) and len(digits(n)) == 10]
     # Score what's there first; trace only when scoring can't produce a usable mobile.
@@ -442,7 +442,7 @@ def run(api: Sift, p: dict, trestle_key: str, tracerfy_key: str, max_trace: int,
                 res["written"] += 1
                 entry = log[o["owner_uuid"]]
                 after = {x["number"]: x for x in entry.get("payload") or entry.get("before") or []}
-                res["now_ready"] += bool(_best_primary(after))
+                res["now_ready"] += bool(_best_primary(after, scored_only=True))
             else:
                 res["failed"].append(f"{o['first']} {o['last']}")
         if traced_props and res["traced"]:

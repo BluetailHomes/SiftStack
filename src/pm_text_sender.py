@@ -1240,12 +1240,37 @@ def _preset_must(api: Sift, title_prefix: str) -> dict:
     raise RuntimeError(f"preset {title_prefix!r} not found")
 
 
-def _best_primary(phones: dict) -> str | None:
-    for want in ("Dial First", "Dial Second"):
-        for n, ph in phones.items():
-            if ph.get("type") == "MOBILE" and want in (ph.get("tags") or []) and ph.get("status") not in BAD_MARKS:
-                return n
-    return None
+# CEO-1214-ENRICH (Kaycie 2026-12-14): one ranking for the first phone (_best_primary) and the
+# wrong-number progression (drip_swap.swap_target): Dial First > Dial Second > unscored or
+# Trestle-inconclusive (no tier tag; DataSift's native order) > Dial Third. Dial Fourth, Drop and
+# litigator-flagged numbers are never auto-selected (they stay on the record). A missing tier tag
+# alone never disqualifies a mobile. Protections (MOBILE only, BAD_MARKS, STOP/suppression checks
+# in the callers) come before any score.
+TIER_TAGS = ("Dial First", "Dial Second", "Dial Third", "Dial Fourth", "Drop")
+NEVER_AUTO_TAGS = ("Dial Fourth", "Drop", "Litigator Risk - DNC")
+PHONE_RANK = ("Dial First", "Dial Second", None, "Dial Third")   # None = unscored / inconclusive
+
+
+def phone_rank(ph: dict) -> int | None:
+    """Rank of a phone for automatic selection (0 best), or None when it may never be auto-selected."""
+    tags = {t if isinstance(t, str) else (t or {}).get("title") for t in (ph.get("tags") or [])}
+    if ph.get("type") != "MOBILE" or ph.get("status") in BAD_MARKS or tags & set(NEVER_AUTO_TAGS):
+        return None
+    tier = next((t for t in PHONE_RANK if t and t in tags), None)
+    return PHONE_RANK.index(tier)
+
+
+def _best_primary(phones: dict, scored_only: bool = False) -> str | None:
+    """Best phone by PHONE_RANK, ties in the record's own (DataSift native) order. scored_only=True
+    keeps the old meaning (a Dial First/Second mobile exists), used by p1_enrich to decide what to score."""
+    best, best_rank = None, None
+    for n, ph in phones.items():
+        r = phone_rank(ph)
+        if r is None or (scored_only and r > 1):
+            continue
+        if best_rank is None or r < best_rank:
+            best, best_rank = n, r
+    return best
 
 
 def _primary_num(owner: dict) -> str:
@@ -1291,7 +1316,7 @@ def am_start_gate(det: dict, stop: dict, drips: list[dict] | None, batch_tag: st
         return f"{lines[0]} is paused for new enrollment (review before resuming)"
     if not primary or primary not in phones:
         best = _best_primary(phones)
-        return "no primary phone" + (f" (best candidate ...{best[-4:]})" if best else " and no Dial First/Second mobile")
+        return "no primary phone" + (f" (best candidate ...{best[-4:]})" if best else " and no eligible mobile")
     if phones[primary].get("type") != "MOBILE" or phones[primary].get("status") in BAD_MARKS:
         return f"primary phone is {phones[primary].get('type')}/{phones[primary].get('status')}"
     if stop["hold"]:

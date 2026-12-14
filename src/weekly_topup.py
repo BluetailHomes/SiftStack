@@ -502,7 +502,7 @@ def plan_national(api: Sift, uuids: list[str], lines: dict[str, dict], idx: Owne
         elif best:
             eligible.append(rec)
         else:
-            skipped["no usable Dial First/Second mobile"] += 1
+            skipped["no eligible mobile (First/Second/unscored/Third)"] += 1
     eligible, short = assign_lines(eligible, {t: v for t, v in lines.items() if v["area"] not in NATL_NO_LINE_AREAS})
     if short:
         skipped["no line room this week (next Monday)"] = len(short)
@@ -869,7 +869,7 @@ def validate(api: Sift, batch_date: str, idx: OwnerIndex | None = None) -> tuple
         try:
             problems = check(api, rec, batch_title, d)
             if not rec["best_phone"]:
-                problems.append("no usable Dial First/Second mobile")
+                problems.append("no eligible mobile (First/Second/unscored/Third)")
             if why := enroll_block(d):
                 problems.append(why)
             if (d.get("owner") or {}).get("dnc") or (d.get("owner") or {}).get("opt_out"):

@@ -94,7 +94,8 @@ def never_texted(evs: list[dict], number: str, ledger: dict | None = None) -> bo
 
 
 def swap_target(det: dict, exclude: set[str] | None = None, blocked: set[str] | None = None) -> str | None:
-    """The next best primary: Dial First, then Dial Second, MOBILE, not Wrong/Dead/DNC, not excluded."""
+    """The next best primary by pm_text_sender.PHONE_RANK (First > Second > unscored > Third; never Fourth/Drop/
+    litigator), MOBILE, not Wrong/Dead/DNC, not excluded (CEO-1214-ENRICH)."""
     skip = {pts._d10(x) for x in (exclude or set()) | (blocked or set())}
     phones = {n: p for n, p in owner_phones(det).items() if n not in skip}
     return pts._best_primary(phones)
@@ -109,7 +110,7 @@ def decide(det: dict, evs: list[dict] | None, stop: dict, wrong: str | None = No
     exclude = {pts._primary_num(det.get("owner") or {})} | ({wrong} if wrong else set())
     target = swap_target(det, exclude - {""}, set(stop.get("blocked") or ()))
     if not target:
-        return {"action": "remove", "target": None, "why": "no other Dial First/Second mobile that isn't Wrong/Dead/DNC"}
+        return {"action": "remove", "target": None, "why": "no other eligible mobile (First/Second/unscored/Third) that isn't Wrong/Dead/DNC"}
     if evs is None:
         return {"action": "swap", "target": target, "why": "record logs unreadable; treated as already texted"}
     if never_texted(evs, target, ledger):
