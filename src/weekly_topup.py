@@ -458,10 +458,11 @@ def plan_national(api: Sift, uuids: list[str], lines: dict[str, dict], idx: Owne
                                                 if preserved is not None else None):
             skipped[why] += 1
             continue
-        cands.append((ladder_rank(d), i, u, d))
-    cands.sort(key=lambda t: t[:2])
+        # CEO 12-13 18:34 MT: fresh qualified probate/obituary records start ahead of backlog, then ladder order.
+        cands.append((0 if u in (estate or ()) else 1, ladder_rank(d), i, u, d))
+    cands.sort(key=lambda t: t[:3])
     eligible, mail_only = [], []
-    for _rank, _i, u, d in cands:
+    for _fresh, _rank, _i, u, d in cands:
         why = idx.block(u, d)
         if not why:
             stop = record_stop(api, u, d)
