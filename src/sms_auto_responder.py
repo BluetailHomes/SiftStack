@@ -149,6 +149,54 @@ def apply_opt_out(out: dict, text: str) -> dict:
     out["phone_status"] = "DNC"
     return out
 
+# Wrong number said in plain words (e8 item 7, CEO-1213-MAXTXT, 2026-12-13): "wrong number", "you have
+# the wrong person", "don't know who that is", "not <owner's first name>". It applies the existing
+# wrong-number handling to that number only (category wrong_number -> phone WRONG proposal, drip swap/
+# removal on the primary); the owner stays eligible on other numbers. A not-owner who also opts out keeps
+# wrong_number + opt_out (WRONG_DNC, f5 fix b); a C&D still wins.
+_WRONG_NUMBER = re.compile(
+    r"\bwrong (?:number|#|num|person|people|guy|lady|house|address|party)\b"
+    r"|\b(?:don'?t|do not|dont) know (?:who|what) (?:that|this|you|he|she|they) (?:is|are)\b"
+    r"|\b(?:don'?t|do not|dont) know (?:anyone|anybody|nobody|no one) (?:by|named|with) th(?:at|is) name\b"
+    r"|\bno (?:one|body) (?:here )?(?:by|named|with) th(?:at|is) name\b"
+    r"|\bnot (?:my|our) (?:number|phone)\b")
+
+
+def is_wrong_number(text: str, first_name: str | None = None) -> bool:
+    t = re.sub(r"\s+", " ", (text or "").replace("’", "'")).lower()
+    if _WRONG_NUMBER.search(t):
+        return True
+    name = re.sub(r"[^a-z]", "", (first_name or "").lower())
+    if len(name) >= 2:
+        n = re.escape(name)
+        if re.search(rf"(?:^|[\s,.!?])(?:this is |i'?m |i am |it'?s |its |am )?(?:not|isn'?t|aint|ain'?t) {n}\b", t) \
+                or re.search(rf"\bno {n} (?:here|at this number)\b", t) \
+                or re.search(rf"\b{n} (?:doesn'?t|does not|dont|don'?t) (?:live here|have this number|use this number)\b", t):
+            return True
+    return False
+
+
+def apply_wrong_number(out: dict, text: str, first_name: str | None = None) -> dict:
+    if not out or not is_wrong_number(text, first_name) or out.get("cease_and_desist") \
+            or out.get("category") in ("not_owner", "wrong_number"):
+        return out
+    out = dict(out)
+    out["reason"] = f"wrong-number wording overrides {out.get('category')}; " + (out.get("reason") or "")
+    out.update(category="wrong_number", phone_status="WRONG", property_status="leave",
+               reply="Sorry about that, thanks.", needs_human=False)
+    return out
+
+
+def is_manual_send(e: dict) -> bool:
+    """A text a person sent by hand in smrtPhone: DataSift logs it with payload.sms.user set (checked
+    12-13 on 6 records: Rahaf's hand texts carry user/external_user; drip and smrtPhone-API sends have
+    both empty, and every sent text has author "system", so author can't tell them apart)."""
+    if e.get("event_type") != "owner.sms.sent":
+        return False
+    sms = (e.get("payload") or {}).get("sms") or {}
+    return bool(sms.get("user"))
+
+
 # Drip stop (stop_drip_if_needed): any reply from the dripped primary phone, or a STOP from any
 # number, pulls the record from its running drip. Applied even in draft mode: removing a record
 # from a drip is bookkeeping, not a reply. Added 2026-10-21 for stop-type categories after a
@@ -221,6 +269,16 @@ class DataSift:
         """Same DELETE the UI's "Remove from campaign" sends (verified live 2026-10-16)."""
         return self._req("DELETE", f"{BASE}/drip-campaign-history/{history_uuid}/").status_code in (200, 204)
 
+    def add_tags(self, uuid: str, titles: list[str]) -> bool:
+        """PATCH tags is append-only and takes tag TITLES (memory: tag write semantics)."""
+        return self._req("PATCH", f"{BASE}/property/{uuid}/", json={"tags": titles}).status_code in (200, 201)
+
+    def remove_tags(self, uuid: str, titles: list[str]) -> bool:
+        return self._req("POST", f"{BASE}/property/{uuid}/remove-tags/", json={"tags": titles}).status_code in (200, 201)
+
+    def set_status(self, uuid: str, status: str) -> bool:
+        return self._req("POST", f"{BASE}/property/{uuid}/status/", json={"status": status}).status_code in (200, 201)
+
     def set_phone_status(self, owner_uuid: str, phone: dict, status: str) -> bool:
         """Set one phone's status with the UI's own upsert call; only the phone listed is touched
         (PATCH /owner/ ignores status; same call as drip_exit_guard.mark_phone_wrong)."""
@@ -240,6 +298,7 @@ class DataSift:
         Sets self.feed_truncated when the page cap ran out before reaching `since` (texts may be unread)."""
         out, cursor = [], None
         self.feed_truncated = False
+        self.manual_sends = []
         t0 = time.monotonic()
         for _ in range(max_pages or self.FEED_MAX_PAGES):
             if time.monotonic() - t0 > self.FEED_BUDGET_S:
@@ -261,6 +320,8 @@ class DataSift:
                     return out
                 if e.get("event_type") == "owner.sms.received":
                     out.append(e)
+                elif is_manual_send(e):
+                    self.manual_sends.append(e)
             cursor = page.get("next_cursor")
             if not cursor:
                 break
@@ -563,7 +624,7 @@ def _ask(prompt: str, model: str) -> dict | None:
     return None
 
 
-def classifier_failed(text: str) -> dict:
+def classifier_failed(text: str, first_name: str | None = None) -> dict:
     """G2 (f3/f5 12-02): the model failed twice. Never a silent return: a human is flagged in Google Chat,
     and opt-out wording is still honored (stop + DNC). The model runs first on phrases on purpose, so a
     not-owner who also says "stop texting me" keeps wrong_number + opt_out (f5 fix b) when it works."""
@@ -573,6 +634,10 @@ def classifier_failed(text: str) -> dict:
         return {"category": "stop", "reply": "", "phone_status": "DNC", "property_status": "Not Interested",
                 "note": "", "needs_human": True, "confidence": 0.0, "classifier_failed": True,
                 "reason": "classifier failed; opt-out wording honored without it (check if wrong number)"}
+    if is_wrong_number(text, first_name):   # after opt-out on purpose: a failed classifier keeps the stricter STOP path
+        return {"category": "wrong_number", "reply": "", "phone_status": "WRONG", "property_status": "leave",
+                "note": "", "needs_human": True, "confidence": 0.0, "classifier_failed": True,
+                "reason": "classifier failed; wrong-number wording applied without it"}
     return {"category": "unclear", "reply": "", "phone_status": "leave", "property_status": "leave",
             "note": "", "needs_human": True, "confidence": 0.0, "classifier_failed": True,
             "reason": "classifier failed twice; a human must read this reply"}
@@ -595,7 +660,8 @@ def classify(rules: str, ctx: dict, model: str) -> dict:
         log.warning("classifier returned unusable output; retrying once")
         out = _ask(prompt + "\nReturn ONLY the JSON object, no prose, no line breaks inside strings.", model)
     if not out or out.get("category") not in ALL_CATEGORIES:
-        return classifier_failed(ctx["inbound_text"])
+        return classifier_failed(ctx["inbound_text"], (ctx.get("record") or {}).get("owner_first_name"))
+    out = apply_wrong_number(out, ctx["inbound_text"], (ctx.get("record") or {}).get("owner_first_name"))
     out = apply_opt_out(out, ctx["inbound_text"])
     if re.search(r"\$\s?\d", out.get("reply") or ""):
         out["reply"], out["needs_human"], out["category"] = "", True, "unclear"
@@ -734,6 +800,11 @@ def handle(ds: DataSift, rules: str, ev: dict, mode: str, dry_run: bool, model: 
     if drip_line:
         note += "\n" + drip_line
         result["drip"] = drip_line
+    fu_line = followup_update(ds, pu, d, out, ctx["record"]["inbound_is_primary"], bool(matched),
+                              digits(sms.get("destination_number")))
+    if fu_line:
+        note += "\n" + fu_line
+        result["followup"] = fu_line
     ds.post_message(pu, note)
     slack(f"*Auto-reply draft* {d['address'].get('street')} — {out['category']}"
           f"{' — needs a human' if out.get('needs_human') else ''}\n"
@@ -939,6 +1010,80 @@ def swap_drip(ds: DataSift, prop_uuid: str, drips: list[dict], owner: dict, numb
     return mark + res["line"]
 
 
+def followup_update(ds: DataSift, pu: str, det: dict, out: dict, inbound_is_primary: bool, matched: bool,
+                    line: str) -> str:
+    """Follow-up tracks (followup_tracks.py; only when TEXT_OK_LIVE is "true"). Any reply ends the
+    record's current track (the running drip was already removed above when the reply came from the
+    primary) and clears its track tag so it can re-enter. A positive/neutral reply from the primary
+    adds "Text OK" + "SMS Thread <line>"; an interested reply also sets New Lead (the New Lead card).
+    A negative reply or any opt-out removes "Text OK". Returns a one-line summary or ""."""
+    import followup_tracks as ft
+    if not ft.live():
+        return ""
+    tags = [ft._title(t) for t in det.get("tags") or []]
+    cat = out.get("category")
+    remove = [t for t in tags if ft.FU_TAG_RE.match(t)]
+    add, parts = [], []
+    if out.get("opt_out") or cat in ft.NEGATIVE:
+        if ft.TEXT_OK_TAG in tags:
+            remove.append(ft.TEXT_OK_TAG)
+    elif cat in ft.POSITIVE_NEUTRAL and inbound_is_primary and not matched and len(line) == 10:
+        add = [ft.TEXT_OK_TAG, ft.THREAD_TAG_PREFIX + line[-4:]]
+        remove += [t for t in tags if t.startswith(ft.THREAD_TAG_PREFIX) and t != add[1]]
+        st = det.get("status"); st = st.get("title") if isinstance(st, dict) else st
+        if out.get("property_status") == "New Lead" and (st or None) in ft.FU_KEEP_STATUSES:
+            parts.append("status -> New Lead" if ds.set_status(pu, "new_lead") else "status New Lead FAILED, set it by hand")
+    if remove:
+        parts.append(("removed tags " if ds.remove_tags(pu, remove) else "FAILED to remove tags ") + ", ".join(remove))
+    if add:
+        parts.append(("added tags " if ds.add_tags(pu, add) else "FAILED to add tags ") + ", ".join(add))
+    return ("Follow-up: " + "; ".join(parts)) if parts else ""
+
+
+MANUAL_EXIT_LOOKBACK_MIN = 20
+
+
+def manual_send_exits(ds: DataSift, events: list[dict], seen: dict | None = None) -> list[str]:
+    """Rahaf texted a seller by hand: take that record off its follow-up drip and out of the tracks
+    ("Text OK" and track tags removed) until the seller replies again. Only when TEXT_OK_LIVE."""
+    import followup_tracks as ft
+    if not ft.live():
+        return []
+    lines, done = [], set()
+    seen = {} if seen is None else seen
+    for e in events:
+        # Only recent hand texts: the responder re-reads 180 min every 5 minutes, and a record already
+        # taken off its track needs no second look. 20 minutes covers a skipped or cancelled run.
+        if (e.get("timestamp") or "") < (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=MANUAL_EXIT_LOOKBACK_MIN)).strftime("%Y-%m-%d %H:%M:%S"):
+            continue
+        sid = "manual|||" + str(((e.get("payload") or {}).get("sms") or {}).get("uuid") or e.get("uuid") or e.get("id"))
+        if sid in seen:
+            continue
+        seen[sid] = {"ts": e.get("timestamp")}
+        owner = e.get("resource") or ((e.get("payload") or {}).get("sms") or {}).get("owner")
+        if not owner:
+            continue
+        for prop in ds.search({"must": {"owners": [owner]}}, limit=5):
+            pu = prop["uuid"]
+            if pu in done:
+                continue
+            done.add(pu)
+            det = ds.property(pu)
+            tags = [ft._title(t) for t in det.get("tags") or []]
+            fu = [t for t in tags if ft.FU_TAG_RE.match(t)] + ([ft.TEXT_OK_TAG] if ft.TEXT_OK_TAG in tags else [])
+            drips = [h for h in ds.running_drips(pu) if (h.get("name") or "").startswith("FU ")]
+            if not fu and not drips:
+                continue
+            res = [f"{h.get('name')}{'' if ds.remove_drip(h['history_uuid']) else ' (REMOVE FAILED)'}" for h in drips]
+            ok = ds.remove_tags(pu, fu) if fu else True
+            msg = (f"[follow-up] Rahaf texted by hand: off the follow-up track"
+                   f"{' (drip ' + ', '.join(res) + ')' if res else ''}; tags removed: {', '.join(fu) or 'none'}"
+                   f"{'' if ok else ' (TAG REMOVE FAILED)'}. It restarts when the seller replies.")
+            ds.post_message(pu, msg)
+            lines.append(f"{pu[:8]}: {msg}")
+    return lines
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--since-minutes", type=int, default=20)
@@ -991,6 +1136,12 @@ def main() -> int:
             # Retry-able failures stay unseen so the next poll tries again.
             seen[inbound_fingerprint(ev)] = {"ts": ev["timestamp"], "property": r.get("property")}
         log.info("%s", log_line(r))
+    if not a.dry_run:
+        try:
+            for line in manual_send_exits(ds, getattr(ds, "manual_sends", []), seen):
+                log.info("%s", line)
+        except Exception as e:  # noqa: BLE001
+            log.warning("manual-send exit check failed: %s", e)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d_%H%M%S")
     (OUT_DIR / f"run_{stamp}.json").write_text(json.dumps(results, indent=1), encoding="utf-8")

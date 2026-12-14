@@ -95,10 +95,21 @@ jobs:
           GOOGLE_CHAT_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_WEBHOOK_URL }}
           SMS_RESPONDER_MODEL: claude-sonnet-5-5
           DRIP_SWAP_LIVE: ${{ vars.DRIP_SWAP_LIVE }}
+          TEXT_OK_LIVE: ${{ vars.TEXT_OK_LIVE }}
         run: |
           ARGS="--since-minutes ${{ github.event.inputs.since_minutes || '180' }}"
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           python src/sms_auto_responder.py $ARGS
+      # Follow-up tracks (CEO-1213-MAXTXT D2, 2026-12-13): starts "Text OK" records on their E/W/C
+      # follow-up drip on allowed weekdays 10:00-17:00 CT. Plan only (no writes) unless TEXT_OK_LIVE is "true".
+      - name: Follow-up tracks
+        if: always()
+        timeout-minutes: 2
+        env:
+          REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
+          OUR_LINES: ${{ secrets.OUR_LINES }}
+          TEXT_OK_LIVE: ${{ vars.TEXT_OK_LIVE }}
+        run: python src/followup_tracks.py
       # Drip exit guard rides on this job (added 2026-10-21) so it runs every 5 minutes on the
       # dispatcher's clock; drip-exit-guard.yml keeps an hourly GitHub cron as the fallback.
       # Last since 2026-11-17: it is the slowest step, so it can no longer starve the watches.
@@ -110,7 +121,7 @@ jobs:
         env:
           REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-          DRIP_GUARD_TAGS: "Priority 1,Legacy Reopen Texts 2026-11-16,Legacy Reopen Texts 2026-11-23,Obituary P1,NATL Cohort"
+          DRIP_GUARD_TAGS: "Priority 1,Legacy Reopen Texts 2026-11-16,Legacy Reopen Texts 2026-11-23,Obituary P1,NATL Cohort,Text OK"
           # Fit the whole job in the 5-minute dispatch interval (2026-12-13): at 330 s the job ran ~10 min,
           # so every other dispatch queued and was cancelled and replies waited up to ~15 min. Deferred
           # checks are cached and resume next run; HOLD/opt-out/wrong-primary rows are checked first.

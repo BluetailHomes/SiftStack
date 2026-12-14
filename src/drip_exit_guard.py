@@ -310,6 +310,12 @@ def _swap_primary(key: str, r: dict, drips: list[dict], dry_run: bool, swap_on: 
     return True
 
 
+def keep_followup(h: dict, status) -> bool:
+    """A follow-up track drip on a status that track allows (see followup_tracks.FU_KEEP_STATUSES)."""
+    import followup_tracks as ft
+    return (h.get("name") or "").startswith("FU ") and (status or None) in ft.FU_KEEP_STATUSES
+
+
 def run(key: str, tags: list[str], dry_run: bool, state_path: str | None = None) -> dict:
     cache = _Cache(state_path)
     try:
@@ -460,6 +466,14 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
         stats["with_running_drip"] += 1
         if r.get("_reason") in (PRIMARY_WRONG, PRIMARY_CLEARED):
             if _swap_primary(key, r, drips, dry_run, swap_on, stats):
+                continue
+        if not r.get("_reason"):
+            # Status-only candidate: a follow-up drip ("FU ...", followup_tracks.py) is meant to run on
+            # Warm/Cold Lead and below-New-Lead records, so only drips that aren't follow-ups, or a
+            # follow-up on a status outside FU_KEEP_STATUSES (New Lead or later, Not Interested, Dead...)
+            # are removed. Every protection reason (_reason set) still removes all drips.
+            drips = [h for h in drips if not keep_followup(h, r.get("status"))]
+            if not drips:
                 continue
         for h in drips:
             label = f"{r.get('_reason') or r.get('status')} / {h.get('name')} / next={h.get('next_step')} in {h.get('next_in')}"
