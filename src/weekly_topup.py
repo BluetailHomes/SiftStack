@@ -444,7 +444,10 @@ def market_rule(d: dict, uuid: str, preserved: set[str], estate: set[str]) -> st
 
 def plan_national(api: Sift, uuids: list[str], lines: dict[str, dict], idx: OwnerIndex,
                   blocked_numbers: set[str] | None = None, registry=None,
-                  preserved: set[str] | None = None, estate: set[str] | None = None) -> dict:
+                  preserved: set[str] | None = None, estate: set[str] | None = None,
+                  order: dict[str, float] | None = None) -> dict:
+    """`order`: optional within-group rank per uuid (lower first; e8 12-13: 98's score within a cohort,
+    75's reason ladder for preserve records). Missing uuids go after ranked ones, in list order."""
     """Same shape as plan(): eligible (with line), mail_only, skipped counts. No rungs, no presets change."""
     blocked_numbers = blocked_numbers or set()
     skipped, cands = Counter(), []
@@ -459,10 +462,10 @@ def plan_national(api: Sift, uuids: list[str], lines: dict[str, dict], idx: Owne
             skipped[why] += 1
             continue
         # CEO 12-13 18:34 MT: fresh qualified probate/obituary records start ahead of backlog, then ladder order.
-        cands.append((0 if u in (estate or ()) else 1, ladder_rank(d), i, u, d))
-    cands.sort(key=lambda t: t[:3])
+        cands.append((0 if u in (estate or ()) else 1, ladder_rank(d), (order or {}).get(u, float("inf")), i, u, d))
+    cands.sort(key=lambda t: t[:4])
     eligible, mail_only = [], []
-    for _fresh, _rank, _i, u, d in cands:
+    for _fresh, _rank, _ord, _i, u, d in cands:
         why = idx.block(u, d)
         if not why:
             stop = record_stop(api, u, d)

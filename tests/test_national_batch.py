@@ -140,3 +140,21 @@ def test_market_rules():
     assert wt.market_rule(t, "u2", {"u2"}, set()) is None
     assert "Sandoval" in wt.market_rule(person(address={"state": "NM", "county": "Sandoval"}), "u3", {"u3"}, set())
     assert wt.market_rule(person(), "u4", set(), set()) is None     # Cuyahoga: open
+
+
+def test_order_within_group(monkeypatch):
+    class A:
+        def call(self, path, *a, **k):
+            return person(uuid=path.split("/")[-2])
+    monkeypatch.setattr(wt, "record_stop", lambda api, u, d: {"hold": False})
+    monkeypatch.setattr(wt, "drip_rows", lambda api, u: [])
+    import itertools
+    n = itertools.count(8165550200)
+    monkeypatch.setattr(wt, "_best_primary", lambda phones: str(next(n)))
+    class Idx:
+        unreadable = 0
+        def block(self, u, d): return None
+    seen = []
+    monkeypatch.setattr(wt, "assign_lines", lambda recs, lines: (seen.extend(recs) or recs, []))
+    p = wt.plan_national(A(), ["a", "b", "c"], {}, Idx(), order={"c": 0, "b": 1})
+    assert [r["uuid"] for r in seen] == ["c", "b", "a"]
