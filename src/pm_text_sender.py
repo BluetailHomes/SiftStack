@@ -700,9 +700,16 @@ def drip_rows(api: Sift, uuid: str) -> list[dict]:
     return (h.get("results") if isinstance(h, dict) else h) or []
 
 
+# Sequence title -> line tag for lines found by line_registry (KC/OK/new numbers), filled by
+# extend_line_registry(); the regex below still covers the original A-K and STL lines.
+_SEQ_LINE: dict[str, str] = {}
+
+
 def drip_line(h: dict) -> str | None:
-    """'SMS Line C' for a P1 morning-text drip history, None for any other drip."""
+    """'SMS Line C' for a 5-day prospecting drip history, None for any other drip."""
     src = (((h.get("details") or {}).get("event_extra_info") or {}).get("source") or {}).get("title") or ""
+    if src in _SEQ_LINE:
+        return _SEQ_LINE[src]
     m = _DRIP_LINE_RE.search(src)
     return "SMS " + m.group(1) if m else None
 
@@ -1197,6 +1204,25 @@ PAUSED_LINES = frozenset({"SMS Line B", "SMS Line I", "SMS Line J"})
 CAP_MARGIN = 2
 
 
+def extend_line_registry(api, held=None) -> list[str]:
+    """Add every usable line the account has (line_registry.discover: prospecting sequence + 5-day drip,
+    number in OUR_LINES) to SMS_LINE_TAGS / SMS_LINE_NUMBERS for this run, so am-start, capacity and
+    validation cover lines beyond A-K/STL with no code change per number (CEO-1213-ACT standing:
+    approved numbers join automatically). Returns the tags added."""
+    global SMS_LINE_TAGS
+    import line_registry
+    added = []
+    for tag, v in line_registry.discover(api).items():
+        if not v["number"]:
+            continue
+        _SEQ_LINE[v["seq_title"]] = tag
+        if tag not in SMS_LINE_TAGS:
+            SMS_LINE_TAGS = SMS_LINE_TAGS + (tag,)
+            added.append(tag)
+        SMS_LINE_NUMBERS.setdefault(tag, v["number"])
+    return added
+
+
 def line_capacity(started_today: int, sent_today: int, running_drips: int) -> int:
     """New records a line can still take today without risking MAX_PER_LINE texts.
     Each running drip may send today's text plus a duplicate (2), each new record its opener plus
@@ -1240,6 +1266,9 @@ def load_capacity(api: Sift, started_today: Counter) -> dict[str, dict]:
     return out
 
 
+REOPEN_TAG = "Reopen OK"   # national legacy record whose past drip is finished: may start a new 5-day drip
+
+
 def am_start_gate(det: dict, stop: dict, drips: list[dict] | None, batch_tag: str | None) -> str | None:
     """Why a record must NOT be set to Prospecting, or None when it is a clean, ready Batch record."""
     owner = det.get("owner") or {}
@@ -1271,7 +1300,9 @@ def am_start_gate(det: dict, stop: dict, drips: list[dict] | None, batch_tag: st
         return "primary phone is DNC"
     if drips is None:
         return "drip history unreadable"
-    if drips:
+    if drips and not (REOPEN_TAG in (det.get("tags") or []) and not any(x.get("status") == "running" for x in drips)):
+        # A finished campaign blocks a restart, except on a national legacy record the top-up tagged
+        # REOPEN_TAG (CEO-1213-ACT/QUAL): then only a drip still running blocks it.
         return f"already has drip history ({', '.join(sorted({str(x.get('status')) for x in drips}))})"
     return None
 

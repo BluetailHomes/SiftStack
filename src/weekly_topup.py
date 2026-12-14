@@ -53,7 +53,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pm_text_sender import (  # noqa: E402
     CALLER_EMAIL, CALLER_USER_UUID, DEEP_PROSPECTING_TAG, DP_REVIEW_TAG, POST_SEQ_HOLD_TAG, PRESET_01_TITLE, STATE_DIR, STOP_REVIEW_TAG, Sift, _all_phones,
     _best_primary, _env, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_rows, enroll_block, is_hold_tag, load_day,
-    record_stop, review_tags_problem, PAUSED_LINES, line_capacity,
+    record_stop, review_tags_problem, PAUSED_LINES, line_capacity, MAX_PER_LINE, CAP_MARGIN, REOPEN_TAG,
 )
 import top_leads_score  # noqa: E402
 
@@ -312,6 +312,180 @@ def load_pinned(path: str) -> dict:
     return pinned
 
 
+# ------------------------------------------------------------------ national batch (CEO-1213-ACT/QUAL)
+# Monday 12-14 onward: the batch is exactly the records on 98's qualified list and 75's preserve list
+# (CEO-1213-QUAL; files of property uuids), each re-checked here against every seller protection,
+# then put on a line by the area code of the number we will text: local lines first, then 816, then
+# any line. 18 new records per line per week = one 5-day drip text a day each, with CAP_MARGIN (2)
+# left for replies and follow-ups (e8 12-13). Lines come from the account (line_registry.py).
+NATL_LINE_CAP = MAX_PER_LINE - CAP_MARGIN
+NATL_OVERFLOW_AREA = "816"
+NATL_STATUSES_OK = (None, "", "Exhausted")   # Exhausted is cleared on apply so Prospecting fires the drip
+# Enrollment order when lines run short (e8 12-13 ladder): (state, county words) in rank order.
+NATL_LADDER = [("TX", ("harris",)), ("OH", ("cuyahoga",)), ("OK", ("oklahoma", "cleveland", "canadian", "logan",
+               "pottawatomie", "grady", "mcclain", "lincoln", "kingfisher")), ("WI", ("milwaukee",)),
+               ("IL", ("st. clair", "saint clair", "st clair")), ("IN", ("st. joseph", "saint joseph", "st joseph")),
+               ("NM", ("bernalillo", "sandoval")), ("OH", ("stark",)),
+               ("MO", ("jackson", "clay", "platte", "cass")), ("KS", ("johnson", "wyandotte")), ("OK", ("tulsa",))]
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def load_uuid_files(paths: list[str]) -> list[str]:
+    """Property uuids from each file in order (any format: one per line, CSV or JSON), de-duplicated."""
+    out, seen = [], set()
+    for path in paths:
+        with open(path, encoding="utf-8") as f:
+            for u in UUID_RE.findall(f.read().lower()):
+                if u not in seen:
+                    seen.add(u)
+                    out.append(u)
+    return out
+
+
+def ladder_rank(d: dict) -> int:
+    a = d.get("address") or {}
+    st, county = (a.get("state") or "").upper(), (a.get("county") or "").lower()
+    for i, (s_, words) in enumerate(NATL_LADDER):
+        if st == s_ and any(w in county for w in words):
+            return i
+    return len(NATL_LADDER)
+
+
+def national_skip_reason(d: dict) -> str | None:
+    """Seller protections + what the 5-day text needs; no geographic or other discretionary filter
+    beyond FL (Kaycie 12-13) and the CEO's current SUPPRESS_TAGS/equity policy (suppress_reason)."""
+    tags = [t if isinstance(t, str) else (t.get("title") or "") for t in (d.get("tags") or [])]
+    o = d.get("owner") or {}
+    st = d.get("status"); st = st.get("title") if isinstance(st, dict) else st
+    if enroll_block(d):
+        return "excluded (STOP review / HOLD / post-sequence hold / no direct outreach)"
+    if o.get("deceased"):
+        return "owner flagged deceased (heir/DP route)"
+    if any(t in DECEASED_TAGS or t.startswith("Obit ") for t in tags) and not (
+            dp_cleared(tags) and not any(t in ("Probate", "Pre-Probate/Deceased") for t in tags)):
+        return "probate/obituary (deep prospecting)"
+    if ((d.get("address") or {}).get("state") or "").upper() == "FL":
+        return "FL (no FL enrollment)"
+    if (st or None) not in NATL_STATUSES_OK:
+        return f"status {st}"
+    if o.get("type") != "person":
+        return "not person"
+    if not (o.get("first_name") or "").strip():
+        return "no first name"
+    if o.get("dnc") or o.get("opt_out"):
+        return "dnc/opt_out"
+    if "Mail Only" in tags:
+        return "already Mail Only"
+    return suppress_reason(d)
+
+
+def assign_lines(recs: list[dict], lines: dict[str, dict], cap: int = NATL_LINE_CAP,
+                 overflow_area: str = NATL_OVERFLOW_AREA) -> tuple[list[dict], list[dict]]:
+    """Put each record (in order) on the least-loaded line of its own area code, else the overflow
+    area, else any line with room. Returns (assigned, no_room). `lines` = {tag: {"area": ...}}."""
+    load = Counter()
+    by_area = defaultdict(list)
+    for tag, v in sorted(lines.items()):
+        by_area[v["area"]].append(tag)
+    every = sorted(lines)
+    done, short = [], []
+    for rec in recs:
+        area = re.sub(r"\D", "", rec.get("best_phone") or "")[-10:][:3]
+        pick = None
+        for pool in (by_area.get(area, []), by_area.get(overflow_area, []), every):
+            room = [t for t in pool if load[t] < cap]
+            if room:
+                pick = min(room, key=lambda t: (load[t], t))
+                break
+        if not pick:
+            short.append(rec)
+            continue
+        load[pick] += 1
+        rec["line"] = pick[len("SMS Line "):]
+        rec["local"] = lines[pick]["area"] == area
+        done.append(rec)
+    return done, short
+
+
+def registry_hit(registry, d: dict, uuid: str) -> str | None:
+    """f5's master suppression registry (local, hashed numbers): any active entry on any phone of the
+    record, its owner or the property excludes this record only (e8 12-13: isolate per record)."""
+    if registry is None:
+        return None
+    o = d.get("owner") or {}
+    numbers = [n for n in _all_phones(d)] or [None]
+    for n in numbers:
+        dec = registry.check(digits(n) if n else None, owner_uuid=o.get("uuid"), property_uuid=uuid)
+        if dec:
+            return f"suppression registry ({dec.reason.split(':')[0]})"
+    return None
+
+
+def plan_national(api: Sift, uuids: list[str], lines: dict[str, dict], idx: OwnerIndex,
+                  blocked_numbers: set[str] | None = None, registry=None) -> dict:
+    """Same shape as plan(): eligible (with line), mail_only, skipped counts. No rungs, no presets change."""
+    blocked_numbers = blocked_numbers or set()
+    skipped, cands = Counter(), []
+    for i, u in enumerate(uuids):
+        try:
+            d = api.call(f"/api/internal/property/{u}/")
+        except RuntimeError as e:
+            skipped["record no longer exists" if "HTTP 404" in str(e) else "record unreadable"] += 1
+            continue
+        if why := national_skip_reason(d):
+            skipped[why] += 1
+            continue
+        cands.append((ladder_rank(d), i, u, d))
+    cands.sort(key=lambda t: t[:2])
+    eligible, mail_only = [], []
+    for _rank, _i, u, d in cands:
+        why = idx.block(u, d)
+        if not why:
+            stop = record_stop(api, u, d)
+            if stop["hold"]:
+                why = "STOP policy hold"
+        if not why:
+            try:
+                hist = drip_rows(api, u)
+                why = "running drip" if any(h.get("status") == "running" for h in hist) else None
+            except RuntimeError:
+                hist, why = [], "drip history unreadable"
+        o = d.get("owner") or {}
+        best = _best_primary({p["number"]: p for p in (o.get("phones") or [])})
+        if not why and best and digits(best) in blocked_numbers:
+            why = "number blocked in f5's suppression registry"
+        if not why:
+            why = registry_hit(registry, d, u)
+        if why:
+            skipped[why] += 1
+            continue
+        addr = d.get("address") or {}
+        rec = {"uuid": u, "rung": f"{addr.get('state')}/{addr.get('county')}", "score": None, "signals": [],
+               "owner_uuid": o.get("uuid"), "name": f"{o.get('first_name') or ''} {o.get('last_name') or ''}".strip(),
+               "address": addr.get("street"), "best_phone": best, "current_primary": o.get("primary_phone"),
+               "status": (d.get("status") or {}).get("title") if isinstance(d.get("status"), dict) else d.get("status"),
+               "reopen": bool(hist),
+               "old_tags": [t if isinstance(t, str) else (t.get("title") or "") for t in (d.get("tags") or [])
+                            if (t if isinstance(t, str) else (t.get("title") or "")).startswith(("SMS Line ", "Batch "))]}
+        if best and any(e["best_phone"] == best or (rec["owner_uuid"] and e["owner_uuid"] == rec["owner_uuid"]) for e in eligible):
+            skipped["owner or number already in batch"] += 1
+        elif best:
+            eligible.append(rec)
+        else:
+            skipped["no usable Dial First/Second mobile"] += 1
+    eligible, short = assign_lines(eligible, lines)
+    if short:
+        skipped["no line room this week (next Monday)"] = len(short)
+    for rec in eligible:
+        cur = rec["current_primary"]
+        cur = cur.get("number") if isinstance(cur, dict) else cur
+        rec["primary_change"] = str(cur or "")[-10:] != str(rec["best_phone"])[-10:]
+    return {"preset_01": None, "preset_02": None, "p1_tag": None, "rungs_used": [], "rungs_added": [],
+            "rungs_added_uuids": [], "rungs_missing": [], "pool_by_rung": {"national lists": len(uuids)},
+            "eligible": eligible, "mail_only": mail_only, "skipped": dict(skipped), "pinned": True,
+            "national": True, "short": [r["uuid"] for r in short], "index_unreadable": idx.unreadable}
+
+
 def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | None = None) -> dict:
     """With `pinned` ({uuid: line}), take exactly those records on those lines, in that order: each
     still goes through every check, and one that fails or isn't in a P1 rung just drops out."""
@@ -545,8 +719,9 @@ def apply(api: Sift, p: dict, batch_date: str, force: bool = False) -> str:
     batch_title = f"Batch {batch_date}"
     el, mail = p["eligible"], p["mail_only"]
     per_line = Counter(r["line"] for r in el)
-    if max(per_line.values(), default=0) > LINE_CAP:
-        raise RuntimeError(f"Line load {dict(per_line)} exceeds {LINE_CAP}/line; add a line or lower --target")
+    cap = NATL_LINE_CAP if p.get("national") else LINE_CAP
+    if max(per_line.values(), default=0) > cap:
+        raise RuntimeError(f"Line load {dict(per_line)} exceeds {cap}/line; add a line or lower --target")
     if p.get("index_unreadable"):
         raise RuntimeError(f"{p['index_unreadable']} records behind the owner-level check were unreadable")
     if batch_title in tag_uuids(api) and not force:
@@ -562,6 +737,12 @@ def apply(api: Sift, p: dict, batch_date: str, force: bool = False) -> str:
         log["batch_tag_uuid"] = batch_uuid
         for rec in el:
             try:
+                if rec.get("old_tags"):   # a past campaign's line/batch tags: exactly one line tag must remain
+                    api.call(f"/api/internal/property/{rec['uuid']}/remove-tags/", "POST", {"tags": rec["old_tags"]})
+                    log.setdefault("untagged", []).append({"uuid": rec["uuid"], "tags": rec["old_tags"]})
+                if rec.get("status") == "Exhausted":   # Prospecting must be a change to fire the line's sequence
+                    api.call(f"/api/internal/property/{rec['uuid']}/status/", "POST", {"status": None})
+                    log.setdefault("status_cleared", []).append(rec["uuid"])
                 api.call(f"/api/internal/property/{rec['uuid']}/", "PATCH", {"assigned_to": CALLER_USER_UUID})
                 log["assigned"].append(rec["uuid"])
                 if rec["primary_change"]:
@@ -570,17 +751,20 @@ def apply(api: Sift, p: dict, batch_date: str, force: bool = False) -> str:
                                            "new": rec["best_phone"]})
             except Exception as e:  # keep going; the read-back reports the record
                 log["errors"].append({"uuid": rec["uuid"], "step": "assign/primary", "error": str(e)})
-        for ln in LINES:
+        for ln in sorted(per_line):
             uu = [r["uuid"] for r in el if r["line"] == ln]
             if uu:
                 log["tagged"][ln] = add_tags(api, uu, [batch_title, f"SMS Line {ln}"])
+        if reopen := [r["uuid"] for r in el if r.get("reopen")]:
+            ensure_tag(api, REOPEN_TAG)
+            log["reopen"] = add_tags(api, reopen, [REOPEN_TAG])
         if mail:
             ensure_tag(api, MAIL_ONLY_TAG)
             add_tags(api, [r["uuid"] for r in mail], [MAIL_ONLY_TAG])
             log["mail_only"] = [r["uuid"] for r in mail]
 
         p01, p02 = load_presets(api)
-        for pr in (p01, p02):
+        for pr in ((p01, p02) if not p.get("national") else ()):   # national: Rahaf's P1 presets untouched
             old = copy.deepcopy(pr["filters"])
             filt = copy.deepcopy(pr["filters"])
             filt["must"]["any_tags"] = [batch_uuid]
@@ -671,7 +855,11 @@ def validate(api: Sift, batch_date: str, idx: OwnerIndex | None = None) -> tuple
                 problems.append(f"STOP hold ({stop['why']})")
             if digits((d.get("owner") or {}).get("primary_phone")) in stop["blocked"]:
                 problems.append("primary DNC")
-            if drip_rows(api, rec["uuid"]):
+            hist = drip_rows(api, rec["uuid"])
+            tags_now = [t if isinstance(t, str) else t.get("title") for t in (d.get("tags") or [])]
+            if any(h.get("status") == "running" for h in hist):
+                problems.append("has a running drip")
+            elif hist and REOPEN_TAG not in tags_now:
                 problems.append("has drip history")
         except RuntimeError as e:
             unread.append(rec["uuid"])
@@ -687,8 +875,8 @@ def validate(api: Sift, batch_date: str, idx: OwnerIndex | None = None) -> tuple
             marker["problem"] = f"{len(unread)} records unreadable"
         elif idx and idx.unreadable:
             marker["problem"] = f"{idx.unreadable} records behind the owner-level check unreadable"
-        elif max(per_line.values(), default=0) > LINE_CAP:
-            marker["problem"] = f"line load {dict(per_line)} exceeds {LINE_CAP}"
+        elif max(per_line.values(), default=0) > NATL_LINE_CAP:
+            marker["problem"] = f"line load {dict(per_line)} exceeds {NATL_LINE_CAP}"
         elif not marker["uuids"]:
             marker["problem"] = "no record passed validation"
     marker["ok"] = not marker["problem"]
@@ -730,6 +918,12 @@ def main() -> int:
         s.add_argument("--only-between", help="HH:MM-HH:MM Central; do nothing outside it")
     for s in (pp, pa):
         s.add_argument("--uuids-file", help="CSV (property_uuid, line) of a reviewed batch: take exactly those")
+        s.add_argument("--national", help="comma list of files of property uuids (QUAL list, preserve list): "
+                                          "the national batch, lines by area code (CEO-1213-ACT/QUAL)")
+        s.add_argument("--hold-lines", default="", help="comma list of line tags or last-4s that take no new records")
+        s.add_argument("--blocked-numbers-file", help="local file of 10-digit numbers blocked in f5's registry")
+        s.add_argument("--registry", help="path to f5's suppression.py; checks data/suppression/registry.json "
+                                          "(SUPPRESSION_KEY in env) for every phone/owner/property of each record")
     args = ap.parse_args()
 
     if getattr(args, "only_between", None) and not _in_window(args.only_between):
@@ -753,11 +947,34 @@ def main() -> int:
         idx.save(index_path(batch_date))
     except OSError as e:
         print(f"Could not save the owner-level index ({e}); validate will rebuild it.")
-    if args.target > len(OPEN_LINES) * LINE_CAP:
+    if getattr(args, "national", None):
+        import line_registry
+        held = {h.strip() if not h.strip().isdigit() else h.strip()[-4:] for h in args.hold_lines.split(",") if h.strip()}
+        held |= set(PAUSED_LINES)
+        lines = line_registry.usable(line_registry.discover(api), held)
+        print("Lines taking new records: " + ", ".join(f"{t[9:]} (...{v['l4']}, {v['area']})" for t, v in sorted(lines.items())))
+        blocked = set()
+        if args.blocked_numbers_file:
+            with open(args.blocked_numbers_file, encoding="utf-8") as f:
+                blocked = {digits(x) for x in f.read().split() if len(digits(x)) == 10}
+        registry = None
+        if args.registry:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("suppression", args.registry)
+            sup = importlib.util.module_from_spec(spec); spec.loader.exec_module(sup)
+            registry = sup.Registry(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                  "data", "suppression", "registry.json"), key=_env("SUPPRESSION_KEY"))
+            sup.number_hash("0000000000", registry.key)   # fails here (no plan) if the key is missing
+            print(f"Suppression registry: {sum(1 for _ in registry.active())} active entries")
+        p = plan_national(api, load_uuid_files([x.strip() for x in args.national.split(",") if x.strip()]), lines, idx,
+                          blocked, registry)
+        args.target = len(lines) * NATL_LINE_CAP
+    elif args.target > len(OPEN_LINES) * LINE_CAP:
         print(f"Target {args.target} lowered to {len(OPEN_LINES) * LINE_CAP}: {len(OPEN_LINES)} open lines x {LINE_CAP} "
               f"(paused: {', '.join(sorted(PAUSED_LINES)) or 'none'})")
         args.target = len(OPEN_LINES) * LINE_CAP
-    p = plan(api, args.target, pinned=load_pinned(args.uuids_file) if args.uuids_file else None, idx=idx)
+    if not getattr(args, "national", None):
+        p = plan(api, args.target, pinned=load_pinned(args.uuids_file) if args.uuids_file else None, idx=idx)
     exists = f"Batch {batch_date}" in tag_uuids(api)
     text = report(p, batch_date, args.target, live=live, batch_exists=exists,
                   force=getattr(args, "force", False))
