@@ -55,7 +55,7 @@ CATEGORIES_SAFE = {
     "who_is_this", "pushback", "not_owner", "wrong_number", "text_only",
     "owner_not_selling", "tenant", "rental_owner", "has_realtor", "stop", "scam_question",
 }
-CATEGORIES_HUMAN = {"call_me", "price_question", "interest", "probate_death", "already_sold", "unclear"}
+CATEGORIES_HUMAN = {"call_me", "price_question", "interest", "counter", "probate_death", "already_sold", "unclear"}
 ALL_CATEGORIES = CATEGORIES_SAFE | CATEGORIES_HUMAN
 
 # Opt-out keywords. FCC 26-67 (effective 2026-11-25) lets a texter limit opt-outs to reply keywords
@@ -184,6 +184,50 @@ def apply_wrong_number(out: dict, text: str, first_name: str | None = None) -> d
     out["reason"] = f"wrong-number wording overrides {out.get('category')}; " + (out.get("reason") or "")
     out.update(category="wrong_number", phone_status="WRONG", property_status="leave",
                reply="Sorry about that, thanks.", needs_human=False)
+    return out
+
+
+# Counter / objection said in plain words (e8, 2026-12-15): a seller turned down our written offer with a
+# higher number and the classifier called it "interest", drafting "Glad to hear it". Two rules:
+#   price floor ("not going below", "won't take", "at least $X") -> counter, whatever opening/pushback/
+#     not-selling label the classifier chose: a seller naming a floor is negotiating, not Not Interested;
+#   opens with "No" -> counter only over the upbeat labels (interest, price_question), so "No, not for
+#     sale", "No, wrong number" and "No, he passed" keep their own handling.
+# No drafted reply, no status change, a human answers. Opt-out and C&D wording still win (applied after).
+_MONEY = r"(?:\$\s?\d|\d[\d,.]*\s?(?:k|thousand|grand|mil|million)\b|\d{1,3},\d{3}\b|\b\d{5,7}\b)"
+_PRICE_FLOOR = re.compile(
+    r"\b(?:not|never|ain'?t) (?:going|gonna go|willing to go|go|dropping) (?:any )?(?:below|lower)\b"
+    r"|\b(?:won'?t|will not|can'?t|cannot|wouldn'?t|would not|not) (?:going to |gonna |willing to )?"
+    r"(?:go|take|accept|sell|taking|accepting|selling)(?: it)?(?: for)?(?: any| anything)? (?:less|lower|below)\b"
+    # "I won't take that", not "it won't take long" / "I won't take calls"
+    r"|(?<!\bit )(?<!\bthat )(?<!\bthis )\b(?:won'?t|will not) (?:take|accept) "
+    r"(?!(?:long|much|up|any|a|your|more|phone)?\s?(?:long|time|minutes?|calls?|texts?|days?|weeks?)\b)"
+    rf"|\b(?:at least|no(?:thing)? less than|not? (?:going )?under|minimum(?: of)?) (?:about |around )?{_MONEY}")
+_OPENS_WITH_NO = re.compile(
+    r"^\W*(?:no|nope|nah)\b(?!\s+(?:problem|prob|worries|rush|hurry|idea|clue|doubt|one|body|mortgage|liens?|repairs?)\b)")
+_COUNTER_KEEPS = {"stop", "not_owner", "wrong_number", "tenant", "probate_death", "already_sold", "has_realtor"}
+
+
+def is_price_floor(text: str) -> bool:
+    return bool(_PRICE_FLOOR.search(re.sub(r"\s+", " ", (text or "").replace("\u2019", "'")).lower()))
+
+
+def apply_counter(out: dict, text: str) -> dict:
+    cat = (out or {}).get("category")
+    if not out or out.get("cease_and_desist") or cat in _COUNTER_KEEPS:
+        return out
+    if is_price_floor(text):
+        why = "seller named a price floor or turned down the number"
+    elif cat in ("interest", "price_question") and _OPENS_WITH_NO.search((text or "").lower()):
+        why = "reply opens with No"
+    elif cat == "counter":
+        why = ""
+    else:
+        return out
+    out = dict(out)
+    if why:
+        out["reason"] = f"counter/objection: {why} (classifier said {cat}); " + (out.get("reason") or "")
+    out.update(category="counter", reply="", property_status="leave", needs_human=True)
     return out
 
 
@@ -638,9 +682,9 @@ def classifier_failed(text: str, first_name: str | None = None) -> dict:
         return {"category": "wrong_number", "reply": "", "phone_status": "WRONG", "property_status": "leave",
                 "note": "", "needs_human": True, "confidence": 0.0, "classifier_failed": True,
                 "reason": "classifier failed; wrong-number wording applied without it"}
-    return {"category": "unclear", "reply": "", "phone_status": "leave", "property_status": "leave",
-            "note": "", "needs_human": True, "confidence": 0.0, "classifier_failed": True,
-            "reason": "classifier failed twice; a human must read this reply"}
+    return apply_counter({"category": "unclear", "reply": "", "phone_status": "leave", "property_status": "leave",
+                          "note": "", "needs_human": True, "confidence": 0.0, "classifier_failed": True,
+                          "reason": "classifier failed twice; a human must read this reply"}, text)
 
 
 def classify(rules: str, ctx: dict, model: str) -> dict:
@@ -662,6 +706,7 @@ def classify(rules: str, ctx: dict, model: str) -> dict:
     if not out or out.get("category") not in ALL_CATEGORIES:
         return classifier_failed(ctx["inbound_text"], (ctx.get("record") or {}).get("owner_first_name"))
     out = apply_wrong_number(out, ctx["inbound_text"], (ctx.get("record") or {}).get("owner_first_name"))
+    out = apply_counter(out, ctx["inbound_text"])
     out = apply_opt_out(out, ctx["inbound_text"])
     if re.search(r"\$\s?\d", out.get("reply") or ""):
         out["reply"], out["needs_human"], out["category"] = "", True, "unclear"

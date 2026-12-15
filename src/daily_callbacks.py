@@ -3,7 +3,7 @@
 Finds, since 00:00 CT on the previous business day:
   - inbound calls to our lines that we missed (with or without a voicemail);
   - inbound texts the SMS responder classified as wanting a call or a human
-    (call_me, interest, price_question, text_only, probate_death), plus canned phone
+    (call_me, interest, price_question, counter, text_only, probate_death), plus canned phone
     replies ("Can I call you later?", "Text me your name") as likely auto-replies;
   - answered outbound calls by the caller of 45s+ with no disposition and no note after.
 Drops anything already followed up (a later call or manual text on the record), numbers
@@ -48,7 +48,7 @@ MAX_TRANSCRIPTS = 15
 TALK_MIN_S = 45
 # Dispositions that already settle an answered call.
 SETTLED = {"NO_ANSWER", "WRONG", "WRONG_DNC", "DEAD", "DNC", "CORRECT_DNC"}
-CALL_CATS = {"call_me", "interest", "price_question"}
+CALL_CATS = {"call_me", "interest", "price_question", "counter"}
 # Phone-generated replies (iPhone/Android "respond with text", driving mode). A real person
 # pressed them, but they say nothing about the house, so they rank below a real reply.
 _CANNED_RE = re.compile(
