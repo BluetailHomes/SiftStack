@@ -8,6 +8,8 @@ from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import drip_exit_guard as guard  # noqa: E402
@@ -20,6 +22,12 @@ TUE_NOON = dt.datetime(2026, 10, 27, 12, 0, tzinfo=CDT)
 MON_950 = dt.datetime(2026, 11, 2, 9, 50, tzinfo=CST)
 PRIMARY, OTHER = "8165550001", "8165550002"
 BATCH = "Batch 2026-11-02"
+
+
+@pytest.fixture(autouse=True)
+def _pattern_rehearsal_passes(monkeypatch):
+    """FakeApi has no drips/sequences; the rehearsal itself is tested in test_wkday_patterns.py."""
+    monkeypatch.setattr(pts, "rehearse_patterns", lambda *a: ({}, []))
 
 
 def _phone(number, status="UNKNOWN", type_="MOBILE", tags=("Dial First",)):
@@ -468,6 +476,35 @@ def test_am_start_live_fails_closed_when_capacity_unreadable(tmp_path):
             patch.object(pts, "load_capacity", side_effect=RuntimeError("HTTP 502")):
         assert pts.run_am_start(_args(ready_file=_marker(tmp_path))) == 1
     assert api.writes == []
+
+
+def test_validate_fails_closed_when_a_line_pattern_would_fail(tmp_path):
+    """2026-12-15: validate was green, then am-start died creating a line's gap pattern."""
+    with patch.object(wt, "STATE_DIR", tmp_path), \
+            patch.object(pts, "rehearse_patterns", return_value=({"SMS Line A": "folder must be a valid UUID"}, [])) as reh:
+        mk, text = wt.validate(FakeApi({"u1": _det()}), "2026-11-02")
+    assert not mk["ok"] and "SMS Line A: folder" in mk["problem"] and "will NOT launch" in text
+    assert list(reh.call_args[0][1]) == ["SMS Line A"] and reh.call_args[0][2] == "1-1-1-1"
+
+
+def test_am_start_pattern_api_error_stops_the_whole_run_before_any_prospecting(tmp_path):
+    n2 = "8165550012"
+    api = FakeApi({"u1": _det(), "u2": _det([_phone(n2)], primary=n2, tags=(BATCH, "SMS Line C", "Priority 1"))})
+    mk = _marker(tmp_path, uuids=["u1", "u2"], lines={"u1": "SMS Line A", "u2": "SMS Line C"})
+    cap = {t: {"capacity": 9, "sent": 0, "running": 0, "started": 0} for t in pts.SMS_LINE_TAGS}
+
+    def ens(a, ln, *x, **k):
+        if ln == "SMS Line C":   # A was already confirmed: its record must not start either
+            raise RuntimeError("HTTP 400 POST /api/internal/sequence/")
+        return {"ok": True, "why": None, "created": []}
+    with patch.object(pts, "ct_now", return_value=MON_950), patch.object(pts, "_env", return_value="k"), \
+            patch.object(pts, "Sift", return_value=api), patch.object(pts, "STATE_DIR", tmp_path), \
+            patch.object(pts, "load_capacity", return_value=cap), patch.object(pts.time, "sleep"), \
+            patch.object(pts, "ensure_pattern", side_effect=ens), \
+            patch("line_registry.discover", return_value={}), patch.object(pts, "extend_line_registry", return_value=[]):
+        with pytest.raises(RuntimeError, match="HTTP 400"):
+            pts.run_am_start(_args(ready_file=mk))
+    assert api.writes == []   # no tag, no status on any record of any line
 
 
 def test_am_start_live_starts_only_marker_records_within_capacity(tmp_path):

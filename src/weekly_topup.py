@@ -50,6 +50,7 @@ import sys
 from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pm_text_sender as pts  # noqa: E402
 from pm_text_sender import (  # noqa: E402
     CALLER_EMAIL, CALLER_USER_UUID, DEEP_PROSPECTING_TAG, DP_REVIEW_TAG, POST_SEQ_HOLD_TAG, PRESET_01_TITLE, STATE_DIR, STOP_REVIEW_TAG, Sift, _all_phones,
     _best_primary, _env, is_send_day, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_rows, enroll_block, is_hold_tag, load_day,
@@ -924,6 +925,17 @@ def validate(api: Sift, batch_date: str, idx: OwnerIndex | None = None) -> tuple
             marker["problem"] = f"line load {dict(per_line)} exceeds {NATL_LINE_CAP}"
         elif not marker["uuids"]:
             marker["problem"] = "no record passed validation"
+        else:
+            # 12-15: am-start died creating a line's gap pattern, a step nothing exercised before 9:50.
+            # Rehearse it here, in memory only, for that day's pattern on every line in the batch.
+            pattern = pts.gap_pattern(dt.date.fromisoformat(batch_date))
+            try:
+                bad, writes = pts.rehearse_patterns(api, marker["lines"].values(), pattern)
+            except RuntimeError as e:
+                bad, writes = {"all lines": f"drips/sequences unreadable: {str(e)[:120]}"}, []
+            marker["pattern_rehearsal"] = {"pattern": pattern, "lines": len(per_line), "failed": bad, "would_create": len(writes)}
+            if bad:
+                marker["problem"] = f"gap pattern {pattern} would fail on " + "; ".join(f"{k}: {v}" for k, v in bad.items())[:400]
     marker["ok"] = not marker["problem"]
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     (STATE_DIR / f"topup_ready_{batch_date}.json").write_text(json.dumps(marker, indent=1), encoding="utf-8")

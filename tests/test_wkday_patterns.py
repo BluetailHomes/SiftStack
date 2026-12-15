@@ -105,9 +105,9 @@ class FakeAcct:
 
     def __init__(self):
         self.tags = [{"uuid": "t-line", "title": "SMS Line Z9"}]
-        self.drips = [{"uuid": "dm", "title": "P1 Niche - Morning Texts (5 day) - Line Z9", "folder": "f", "active": True,
+        self.drips = [{"uuid": "dm", "title": "P1 Niche - Morning Texts (5 day) - Line Z9", "folder": "11111111-1111-4111-8111-111111111111", "active": True,
                        "actions": _master()}]
-        self.seqs = [{"uuid": "sm", "title": "P1 Niche - Morning Texts Line Z9 (on Prospecting)", "folder": "g",
+        self.seqs = [{"uuid": "sm", "title": "P1 Niche - Morning Texts Line Z9 (on Prospecting)", "folder": {"uuid": "22222222-2222-4222-8222-222222222222", "title": "default"},   # as the server returns it
                       "is_active": True, "trigger": "property.status.updated",
                       "conditions": [{"condition": "from_to", "payload": {"field": "status", "updated_to": "prospecting"}},
                                      {"condition": "has_all", "payload": {"field": "tags_uuid", "values": ["t-line"]}}],
@@ -116,6 +116,8 @@ class FakeAcct:
 
     def call(self, path, method="GET", body=None):
         if method != "GET":
+            if method == "POST" and "folder" in (body or {}) and not isinstance(body["folder"], str):
+                raise RuntimeError(f"HTTP 400 POST {path}: folder Must be a valid UUID.")   # 2026-12-15
             self.writes.append((method, path))
         if path.startswith("/api/internal/tag/"):
             if method == "POST":
@@ -254,3 +256,36 @@ def test_pattern_held_when_master_gate_not_confirmed():
     res = pts.ensure_pattern(a, "SMS Line Z9", "1-1-1-3", live=True, reg=REG)
     assert not res["ok"] and "master" in res["why"]
     assert not any(d["title"].endswith("[1-1-1-3]") for d in a.drips)   # nothing created for the pattern
+
+
+# ---------------------------------------------------------------- 2026-12-15 folder failure + rehearsal
+def test_generated_drip_and_sequence_post_the_folder_uuid():
+    a = FakeAcct()
+    assert pts.ensure_pattern(a, "SMS Line Z9", "1-1-3-1", live=True, reg=REG)["ok"]
+    assert a.drips[-1]["folder"] == a.drips[0]["folder"]
+    assert a.seqs[-1]["folder"] == a.seqs[0]["folder"]["uuid"]
+
+
+def _rehearsal_acct(monkeypatch):
+    a = FakeAcct()
+    a.drips[0]["actions"] = _master("+15555550100")
+    monkeypatch.setattr(pts, "OUR_LINES", {"5555550100"}, raising=False)
+    return a
+
+
+def test_rehearsal_runs_the_create_path_without_writing(monkeypatch):
+    a = _rehearsal_acct(monkeypatch)
+    bad, writes = pts.rehearse_patterns(a, ["SMS Line Z9"], "1-1-3-1")
+    assert bad == {} and len(writes) == 5 and a.writes == [] and len(a.seqs) == 1
+
+
+def test_rehearsal_catches_the_1215_failure(monkeypatch):
+    a = _rehearsal_acct(monkeypatch)
+    monkeypatch.setattr(pts, "folder_uuid", lambda o: o.get("folder"))   # the old behaviour
+    bad, _ = pts.rehearse_patterns(a, ["SMS Line Z9"], "1-1-1-3")
+    assert "valid UUID" in bad["SMS Line Z9"] and a.writes == []
+
+
+def test_rehearsal_reports_an_unknown_line(monkeypatch):
+    bad, _ = pts.rehearse_patterns(_rehearsal_acct(monkeypatch), ["SMS Line Q1"], "1-1-3-1")
+    assert "no master" in bad["SMS Line Q1"]

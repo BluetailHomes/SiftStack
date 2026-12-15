@@ -1320,6 +1320,89 @@ def set_pattern_tag(api, u: str, pattern: str) -> None:
         api.call(f"/api/internal/property/{u}/", "PATCH", {"tags": [pattern_tag(pattern)]})   # append-only, by title
 
 
+def folder_uuid(obj: dict) -> str | None:
+    """A drip/sequence's folder id. DataSift returns a sequence's folder as {"uuid", "title"} but a drip's as a
+    bare uuid, and accepts only the uuid on create (2026-12-15: the object got HTTP 400, am-start died)."""
+    f = obj.get("folder")
+    return f.get("uuid") if isinstance(f, dict) else f
+
+
+class PatternRehearsal:
+    """Read-only stand-in for the API: loads the account's real drips, sequences and tags once, then keeps every
+    write in memory after checking its payload, so ensure_pattern(live=True) runs its full create path without
+    changing DataSift. It returns sequences with the folder as an object, as the server does. It checks ids and
+    references, not every server rule. Anything it does not know how to rehearse raises."""
+
+    def __init__(self, api):
+        rows = lambda r: json.loads(json.dumps((r.get("results") if isinstance(r, dict) else r) or []))  # noqa: E731 - own copy
+        self.tags = list(rows(api.call("/api/internal/tag/?offset=0&limit=10000&ordering=title")))
+        self.drips = list(rows(api.call("/api/internal/drip-campaigns/?limit=500")))
+        self.seqs = list(rows(api.call("/api/internal/sequence/?limit=500")))
+        self.writes = []
+
+    @staticmethod
+    def _uuid(v, what: str) -> None:
+        import uuid
+        try:
+            if not isinstance(v, str):
+                raise ValueError
+            uuid.UUID(v)
+        except ValueError:
+            raise RuntimeError(f"rehearsal: {what} must be a valid UUID, got {type(v).__name__}") from None
+
+    def _check(self, path: str, body: dict) -> None:
+        if "folder" in body:
+            self._uuid(body["folder"], f"{path} folder")
+        tags, drips = {t.get("uuid") for t in self.tags}, {d.get("uuid") for d in self.drips}
+        for c in body.get("conditions") or []:
+            pl = c.get("payload") or {}
+            if pl.get("field") == "tags_uuid" and not set(pl.get("values") or []) <= tags:
+                raise RuntimeError(f"rehearsal: {path} condition names an unknown tag")
+        if path.startswith("/api/internal/sequence/"):
+            for a in body.get("actions") or []:
+                if a.get("action") == "run-drip-campaign" and not set((a.get("payload") or {}).get("values") or []) <= drips:
+                    raise RuntimeError(f"rehearsal: {path} runs an unknown drip")
+
+    def call(self, path, method="GET", body=None, override=None):
+        import uuid
+        kind = next((k for k in ("tag", "drip-campaigns", "sequence") if path.startswith(f"/api/internal/{k}/")), None)
+        if kind is None:
+            raise RuntimeError(f"rehearsal: unexpected call {method} {path}")
+        store = {"tag": self.tags, "drip-campaigns": self.drips, "sequence": self.seqs}[kind]
+        if method == "GET":
+            return {"results": json.loads(json.dumps(store))}
+        body = json.loads(json.dumps(body or {}))
+        self._check(path, body)
+        self.writes.append((method, path, body.get("title")))
+        if method == "POST":
+            if kind == "sequence":
+                body["folder"] = {"uuid": body["folder"], "title": ""}
+            store.append({**body, "uuid": str(uuid.uuid4())})
+            return store[-1]
+        target = next((x for x in store if x.get("uuid") == path.rstrip("/").split("/")[-1]), None)
+        if method != "PATCH" or target is None:
+            raise RuntimeError(f"rehearsal: unexpected call {method} {path}")
+        target.update(body)
+        return target
+
+
+def rehearse_patterns(api, line_tags, pattern: str) -> tuple[dict, list]:
+    """Run am-start's whole pattern setup for these lines in memory. ({line: why it fails}, writes it would make)."""
+    import line_registry
+    sim, bad = PatternRehearsal(api), {}
+    reg = line_registry.discover(sim)
+    for ln in sorted(set(line_tags)):
+        try:
+            res = ensure_pattern(sim, ln, pattern, live=True, reg=reg)
+            if not res["ok"]:
+                bad[ln] = res["why"]
+            elif ensure_pattern(sim, ln, pattern, live=False, reg=reg)["created"]:
+                bad[ln] = "pattern not confirmed on read-back"
+        except Exception as ex:  # noqa: BLE001 - any crash here would have stopped am-start
+            bad[ln] = f"{type(ex).__name__}: {str(ex)[:160]}"
+    return bad, sim.writes
+
+
 def ensure_pattern(api, line_tag: str, pattern: str, live: bool, reg: dict | None = None) -> dict:
     """Make sure `line_tag` can start a record on gap `pattern` (CEO-1214-WKDAY): the tag
     'Start Gaps <pattern>', a drip generated from the line's master 5-day drip (texts byte-identical,
@@ -1399,7 +1482,7 @@ def ensure_pattern(api, line_tag: str, pattern: str, live: bool, reg: dict | Non
     else:
         created.append(f"drip {d_title!r}")
         if live:
-            api.call("/api/internal/drip-campaigns/", "POST", {"title": d_title, "folder": master_drip.get("folder"),
+            api.call("/api/internal/drip-campaigns/", "POST", {"title": d_title, "folder": folder_uuid(master_drip),
                                                                "active": True, "actions": want})
             d = {x.get("title"): x for x in rows(api.call("/api/internal/drip-campaigns/?limit=500"))}.get(d_title)
             if not d or drip_texts(d.get("actions") or []) != drip_texts(master_drip.get("actions") or []) \
@@ -1415,7 +1498,7 @@ def ensure_pattern(api, line_tag: str, pattern: str, live: bool, reg: dict | Non
         created.append(f"sequence {q_title!r}")
         if live:
             api.call("/api/internal/sequence/", "POST", {
-                "title": q_title, "is_active": True, "folder": master_seq.get("folder"), "trigger": master_seq.get("trigger"),
+                "title": q_title, "is_active": True, "folder": folder_uuid(master_seq), "trigger": master_seq.get("trigger"),
                 "conditions": with_gap(master_seq.get("conditions") or []),
                 "actions": [{"action": "run-drip-campaign", "payload": {"field": "lists", "label": "run.drip.campaign",
                                                                       "values": [d["uuid"]]}}]})
