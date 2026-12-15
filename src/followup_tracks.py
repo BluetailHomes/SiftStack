@@ -75,7 +75,8 @@ ENROLL_HOURS = (10, 17)   # Central, weekdays; drip steps fire at the enrollment
 PER_LINE_DAY_CAP = pts.MAX_PER_LINE - pts.CAP_MARGIN
 POSITIVE_NEUTRAL = {"interest", "call_me", "price_question", "who_is_this", "text_only", "scam_question",
                     "probate_death"}
-NEGATIVE = {"owner_not_selling", "stop", "not_owner", "wrong_number", "tenant", "already_sold", "pushback"}
+NEGATIVE = {"owner_not_selling", "stop", "not_owner", "wrong_number", "tenant", "already_sold", "pushback",
+            "counter"}
 
 
 def live() -> bool:

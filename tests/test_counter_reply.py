@@ -95,3 +95,61 @@ def test_counter_reaches_rahafs_callbacks_and_never_enrolls_follow_up_texts():
     assert "counter" in C.CALL_CATS
     assert "counter" not in ft.POSITIVE_NEUTRAL
     assert "counter" in R.ALL_CATEGORIES and "| counter |" in R.load_rules()
+
+
+# ---------------------------------------------------------------- f5 review of ce9188c (2026-12-15)
+@pytest.mark.parametrize("text,cat,cls", [
+    ("I won't accept any offers", "owner_not_selling", "not_interested"),
+    ("I will not accept any offer, it's not for sale", "owner_not_selling", "not_interested"),
+    ("I won't take offers on my home", "owner_not_selling", "not_interested"),
+    ("I won't accept solicitations", "pushback", None),
+])
+def test_flat_refusal_keeps_its_label(monkeypatch, text, cat, cls):
+    status = "Not Interested" if cls else "leave"
+    out = run(monkeypatch, text, cat, reply="", status=status)
+    assert out["category"] == cat and out["property_status"] == status
+    assert R.suppression_class(out, "CORRECT", False) == cls
+
+
+@pytest.mark.parametrize("text", ["I won't take that", "I will not accept your offer", "I won't take 90k",
+                                  "I won't accept any offers under 90k"])
+def test_refusing_our_number_is_still_a_counter(monkeypatch, text):
+    assert run(monkeypatch, text, "owner_not_selling", status="Not Interested")["category"] == "counter"
+
+
+def callback_group(text, cat):
+    import datetime as dt
+    return C.classify({"kind": "text", "number": "8165550111", "at": dt.datetime(2026, 12, 15, 11), "text": text,
+                       "category": cat})[0]
+
+
+def test_text_only_owner_naming_a_floor_is_never_put_in_the_call_group(monkeypatch):
+    text = "Text only, don't call me. I won't take less than 90k"
+    out = run(monkeypatch, text, "text_only")
+    assert (out["category"], out["reply"], out["property_status"], out["needs_human"]) == ("text_only", "", "leave", True)
+    assert callback_group(text, out["category"]) == "text"
+
+
+@pytest.mark.parametrize("text", ["Not for sale. Do not call. I won't take that",
+                                  "Don’t call me. Not going below 90k", "No calls. I need at least 90k"])
+def test_counter_that_says_dont_call_is_texted(monkeypatch, text):
+    out = run(monkeypatch, text, "owner_not_selling")
+    assert out["category"] == "counter" and callback_group(text, "counter") == "text"
+
+
+def test_plain_counter_is_in_the_call_group():
+    assert callback_group("No. I'm not going below 90k", "counter") == "call"
+    assert callback_group("I won't take that, call me", "counter") == "call"
+
+
+@pytest.mark.parametrize("text,cat", [("I won't take that", "interest"),
+                                      ("Text only. I won't take less than 90k", "text_only")])
+def test_counter_removes_text_ok(monkeypatch, text, cat):
+    class DS:
+        removed, added = [], []
+        def remove_tags(self, u, t): self.removed += t; return True
+        def add_tags(self, u, t): self.added += t; return True
+    DS.removed, DS.added = [], []
+    monkeypatch.setenv("TEXT_OK_LIVE", "true")
+    R.followup_update(DS(), "p", {"tags": ["Text OK"], "status": None}, run(monkeypatch, text, cat), True, False, "8165550101")
+    assert "counter" in ft.NEGATIVE and DS.removed == ["Text OK"] and DS.added == []

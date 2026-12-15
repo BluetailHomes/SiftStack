@@ -57,6 +57,10 @@ _CANNED_RE = re.compile(
 _NEGATIVE_RE = re.compile(
     r"^\W*(no|nope|no thanks?|no thank you)\W*$|not interested|\bstop\b|unsubscribe|remove me|wrong (number|person)|"
     r"don'?t (text|call|contact)|do not (text|call|contact)|\bsold\b|not for sale|leave me alone", re.I)
+# A counter that also says not to call ("Do not call. I won't take that") is answered by text.
+_NO_CALL_RE = re.compile(
+    r"\b(?:don'?t|do not|never|no|quit|won'?t (?:take|answer)(?: any| your)?) (?:\w+ )?(?:phone )?call(?:s|ing)?\b"
+    r"|\btext(?:s|ing)? only\b|\bonly text\b|\btext me (?:instead|only)\b", re.I)
 _MARKER_RE =re.compile(r"^\[auto-reply ([0-9a-f]{8})\] DRAFT — (\w+)")
 GROUPS = [("call", "Call these"), ("text", "Text, don't call"),
           ("auto", "Probably auto-replies · lower priority"), ("skip", "Not for you")]
@@ -331,6 +335,8 @@ def classify(s: dict) -> tuple[str | None, str]:
     quote = f"“{text[:160]}”"
     if _CANNED_RE.match(text):
         return "auto", f"{quote} came from {n} on {at}. That's a phone's canned reply, so it may be automatic. Try once more."
+    if cat == "counter" and _NO_CALL_RE.search(text.replace("\u2019", "'")):
+        return "text", f"Texted {quote} from {n} on {at}. They asked not to be called. Reply in the existing thread."
     if cat in CALL_CATS:
         return "call", f"Texted {quote} from {n} on {at}."
     if cat == "text_only":

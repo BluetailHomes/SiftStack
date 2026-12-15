@@ -199,9 +199,11 @@ _PRICE_FLOOR = re.compile(
     r"\b(?:not|never|ain'?t) (?:going|gonna go|willing to go|go|dropping) (?:any )?(?:below|lower)\b"
     r"|\b(?:won'?t|will not|can'?t|cannot|wouldn'?t|would not|not) (?:going to |gonna |willing to )?"
     r"(?:go|take|accept|sell|taking|accepting|selling)(?: it)?(?: for)?(?: any| anything)? (?:less|lower|below)\b"
-    # "I won't take that", not "it won't take long" / "I won't take calls"
-    r"|(?<!\bit )(?<!\bthat )(?<!\bthis )\b(?:won'?t|will not) (?:take|accept) "
-    r"(?!(?:long|much|up|any|a|your|more|phone)?\s?(?:long|time|minutes?|calls?|texts?|days?|weeks?)\b)"
+    # Only a refusal of OUR number: "I won't take that", "won't accept your offer", "won't take 90k". A flat
+    # refusal ("won't accept any offers", "won't accept solicitations") keeps the classifier's label (f5).
+    r"|(?<!\bit )(?<!\bthat )(?<!\bthis )\b(?:won'?t|will not) (?:take|accept) (?:"
+    r"(?:that|this|it)\b(?! (?:off|any ?more|kind|sort|type))|(?:your|the|this|that) (?:\w+ )?(?:offer|price|number|amount)\b"
+    rf"|(?:any |an )?offers? (?:below|under|less than|lower than) |{_MONEY})"
     rf"|\b(?:at least|no(?:thing)? less than|not? (?:going )?under|minimum(?: of)?) (?:about |around )?{_MONEY}")
 _OPENS_WITH_NO = re.compile(
     r"^\W*(?:no|nope|nah)\b(?!\s+(?:problem|prob|worries|rush|hurry|idea|clue|doubt|one|body|mortgage|liens?|repairs?)\b)")
@@ -225,6 +227,11 @@ def apply_counter(out: dict, text: str) -> dict:
     else:
         return out
     out = dict(out)
+    out["counter"] = True   # followup_update: no Text OK while a price is being negotiated
+    if cat == "text_only":  # the no-call preference outranks the label: stays in the "text, don't call" group
+        out["reason"] = f"counter/objection from a text-only owner: {why}; " + (out.get("reason") or "")
+        out.update(reply="", property_status="leave", needs_human=True)
+        return out
     if why:
         out["reason"] = f"counter/objection: {why} (classifier said {cat}); " + (out.get("reason") or "")
     out.update(category="counter", reply="", property_status="leave", needs_human=True)
@@ -1069,7 +1076,7 @@ def followup_update(ds: DataSift, pu: str, det: dict, out: dict, inbound_is_prim
     cat = out.get("category")
     remove = [t for t in tags if ft.FU_TAG_RE.match(t)]
     add, parts = [], []
-    if out.get("opt_out") or cat in ft.NEGATIVE:
+    if out.get("opt_out") or out.get("counter") or cat in ft.NEGATIVE:
         if ft.TEXT_OK_TAG in tags:
             remove.append(ft.TEXT_OK_TAG)
     elif cat in ft.POSITIVE_NEUTRAL and inbound_is_primary and not matched and len(line) == 10:
