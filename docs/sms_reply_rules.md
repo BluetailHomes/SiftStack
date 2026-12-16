@@ -22,6 +22,7 @@ flag a human.
 | owner_not_selling | "Yes it's mine, not selling", "Not for sale", "Not interested in selling", "I'm keeping it" (from the owner's own number, first person) | Totally understand. If that ever changes, I'm a text away. Thanks for your time. | CORRECT | Not Interested | no |
 | price_question | "What would you offer?", "How much?", "Make me an offer", "What's it worth to you" | I'd need to see it first, but I'm serious. Is there a good time to talk for a few minutes? | CORRECT | New Lead | yes |
 | interest | "Maybe", "Depends on the price", "I might sell next year", "Tell me more", any opening | Glad to hear it. Britney will reach out shortly to learn a bit about the house. | CORRECT | New Lead | yes |
+| counter | "No. I'm not going below $X", "I won't take that", "I need at least $X", "Too low", any no or higher number in answer to our offer | (none; Rahaf answers) | CORRECT | leave. A counter is NOT interest and NOT Not Interested. | yes |
 | tenant | "I'm the tenant", "I rent here", "I don't own it" | Thanks, sorry to bother you. | WRONG | leave | no |
 | rental_owner | "It's a rental", "I have tenants in it" (from the owner) | Got it. Would you ever sell it with the tenant in place? | CORRECT | leave; if they decline, Not Interested | no |
 | probate_death | "It's my mom's house, she passed", "In probate", "The owner died" | I'm so sorry for your loss. If the family decides to sell at some point, I'd be glad to help make it simple. Who's handling things? | CORRECT | New Lead | yes |
