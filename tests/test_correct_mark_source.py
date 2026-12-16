@@ -72,7 +72,7 @@ class FullDS(DS):
         return {"uuid": pu, "status": "prospecting", "address": {"street": "1 Test St", "city": "X", "state": "MO"}, "tags": [],
                 "owner": {"uuid": "o1", "primary_phone": N, "phones": [{"number": N, "status": "CORRECT", "type": "MOBILE", "tags": []}]}}
     def logs(self, pu): return self.evs
-    def post_message(self, pu, text): self.notes.append(text)
+    def post_message(self, pu, text): self.notes.append(text); return True
     def running_drips(self, pu): return []
 
 

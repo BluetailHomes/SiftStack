@@ -2346,6 +2346,8 @@ def call_message(g: dict) -> str:
         outcome = "left a voicemail" if g["missed"] else f"talked {g['duration']}s"
     elif g["duration"] > 0:
         outcome = f"answered, {g['duration']}s"
+    elif not g.get("final", True):
+        outcome = "no outcome recorded, treat as missed"
     else:
         outcome = "missed call, no voicemail"
     last4 = _d10(g["caller"])[-4:] or "????"
@@ -2374,6 +2376,13 @@ def fetch_events_since(api: "Sift", cutoff: dt.datetime) -> list[dict]:
 
 
 CALL_WATCH_OVERLAP_MIN, CALL_WATCH_MAX_BACK_H, CALL_WATCH_KEEP_H = 2, 12, 24
+CALL_NO_OUTCOME_MIN = 10   # the outcome normally follows within 3.5 min; after this the call is reported without one
+
+
+def call_without_outcome(g: dict, now: dt.datetime) -> bool:
+    """An inbound call logged only as "received": DataSift never added missed or answered (12-14, 22:25 CT,
+    found by 75). Nobody was told about it, so it is treated as a call to return."""
+    return not g["final"] and g["last"].replace(tzinfo=None) <= now.replace(tzinfo=None) - dt.timedelta(minutes=CALL_NO_OUTCOME_MIN)
 
 
 def run_call_watch(args) -> int:
@@ -2405,9 +2414,12 @@ def run_call_watch(args) -> int:
             cutoff = max(min(cutoff, last - dt.timedelta(minutes=CALL_WATCH_OVERLAP_MIN)),
                          now - dt.timedelta(hours=CALL_WATCH_MAX_BACK_H))
     api = Sift(_env("REISIFT_API_KEY") or sys.exit("REISIFT_API_KEY missing"))
-    calls = [g for g in group_inbound_calls(fetch_events_since(api, cutoff))
-             if g["final"] and g.get("key") not in posted
-             and cutoff.replace(tzinfo=None) < g["last"].replace(tzinfo=None) <= now.replace(tzinfo=None)]
+    wait, lo, hi = dt.timedelta(minutes=CALL_NO_OUTCOME_MIN), cutoff.replace(tzinfo=None), now.replace(tzinfo=None)
+    # A call still without an outcome is judged 10 minutes later, so its window is shifted back by as much.
+    calls = [g for g in group_inbound_calls(fetch_events_since(api, cutoff - wait))
+             if g.get("key") not in posted
+             and (lo < g["last"].replace(tzinfo=None) <= hi if g["final"]
+                  else call_without_outcome(g, now) and lo - wait < g["last"].replace(tzinfo=None))]
     print(f"call-watch: {len(calls)} inbound call(s) since {cutoff:%Y-%m-%d %H:%M} CT")
     for g in calls:
         msg = call_message(g)

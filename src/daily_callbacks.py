@@ -90,8 +90,8 @@ def candidates(api: p.Sift, start: dt.datetime, caller: str) -> list[dict]:
             if e["resource"] not in lst:
                 lst.append(e["resource"])
     for g in p.group_inbound_calls(evs):
-        if not (g["final"] and g["missed"]):
-            continue   # answered inbound calls were handled live
+        if not (g["missed"] if g["final"] else p.call_without_outcome(g, p.ct_now()) and not g["duration"]):
+            continue   # answered inbound calls were handled live; one with no outcome at all counts as missed
         out.append({"kind": "voicemail" if g["recording"] else "missed", "at": g["first"], "number": g["caller"],
                     "line": g["line"], "owners": owners_by_caller.get(g["caller"], []), "names": g["names"],
                     "recording": g["recording"]})
