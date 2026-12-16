@@ -250,6 +250,9 @@ def build(api: p.Sift, start: dt.datetime, caller: str, transcribe_key: str | No
             if stop["owner_stop"] or c["number"] in stop["blocked"]:
                 dropped.append(f"{street}: {c['kind']} from ...{c['number'][-4:]} (DNC / opted out)")
                 continue
+            if stop["hold"]:   # a STOP nobody has confirmed as the owner's: no other number until it is reviewed (f5)
+                dropped.append(f"{street}: {c['kind']} from ...{c['number'][-4:]} (STOP under review: {stop['why']})")
+                continue
             if followed_up(evs, c["at"]):
                 dropped.append(f"{street}: {c['kind']} {_ts(c['at'])} already followed up")
                 continue
