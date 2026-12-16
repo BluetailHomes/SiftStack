@@ -212,7 +212,9 @@ def running_index(key: str, cache: "_Cache", t0: float) -> dict[str, list[dict]]
     count as unchecked, never as "nothing running"."""
     rows = running_rows(key)
     cache.map = {h["uuid"]: cache.map[h["uuid"]] for h in rows if h["uuid"] in cache.map}
-    new = {h["uuid"]: h for h in rows if h["uuid"] not in cache.map}
+    # "gave:<id>" = every seller on that drip's line was read and none had it: look again once an hour, not every run.
+    new = {h["uuid"]: h for h in rows if h["uuid"] not in cache.map
+           and time.time() - cache.walk.get("gave:" + h["uuid"], 0) >= UNMATCHED_MIN * 60}
     if new:
         try:
             _match_new(key, new, cache, t0 + BUDGET * MAP_SHARE)
@@ -243,14 +245,20 @@ def _match_new(key: str, new: dict[str, dict], cache: "_Cache", deadline: float)
         return
     starts = [pts.to_ct((h.get("started_at") or "").replace("Z", "")) for h in new.values()]
     since = time.time() - min(((pts.ct_now().replace(tzinfo=None) - _naive(t)).total_seconds() for t in starts if t), default=0)
+    gave = {u for u in new if "gave:" + u in cache.walk}
+    retry = gave == set(new)      # every seller was read once already: one run an hour, longest-ago read first
     known = {pu for pu, _ in cache.map.values()}
     todo = search_records(key, {"any_tags": tags})
-    todo.sort(key=lambda r: (cache.walk.get(r["uuid"], 0) >= since, r["uuid"] in known, (r.get("status") or "").lower() != "prospecting",
+    if not retry:                 # the first walk can take several runs: go on where it stopped
+        todo = [r for r in todo if cache.walk.get(r["uuid"], 0) < since]
+    todo.sort(key=lambda r: (r["uuid"] in known, retry and cache.walk.get(r["uuid"], 0), (r.get("status") or "").lower() != "prospecting",
                              cache.walk.get(r["uuid"], 0), r["uuid"]))
     left, errors = set(new), 0
+    finished = True
     for r in todo:
         if not left or time.time() > deadline or errors > READ_OUTAGE:
-            return
+            finished = False
+            break
         try:
             found = _get(key, f"/api/internal/drip-campaign-history/by-property/?property_uuid={r['uuid']}")["results"]
         except Exception as e:  # noqa: BLE001
@@ -262,6 +270,8 @@ def _match_new(key: str, new: dict[str, dict], cache: "_Cache", deadline: float)
             if x.get("history_uuid") in left and x.get("name"):   # no name = a follow-up drip can't be told apart
                 cache.map[x["history_uuid"]] = [r["uuid"], x["name"]]
                 left.discard(x["history_uuid"])
+    # An unread seller could be the one, so only a full first walk counts.
+    cache.walk.update({"gave:" + u: time.time() for u in left if u in gave or (finished and not errors)})
 
 
 def report_unmatched(cache: "_Cache", dry_run: bool, now) -> None:

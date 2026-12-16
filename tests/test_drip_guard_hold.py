@@ -329,6 +329,20 @@ def test_drip_without_a_name_or_seller_is_unchecked_and_named(monkeypatch, tmp_p
     assert not L.removed and g.full_result(st, "2026-12-17") == "" and len(L.posted) == 1 and "h1" in L.posted[0] and "h2" in L.posted[0]
 
 
+def test_unmatchable_drip_is_searched_once_an_hour_not_every_run(monkeypatch, tmp_path):
+    """f5, 2026-12-16 (guard_review5 C): one such drip cost about 60 reads every 5 minutes."""
+    st = str(tmp_path / "s.json"); n = 80
+    L = LiveShape(monkeypatch, [list_row(i) for i in range(n)] + [list_row(999)], {f"h{i}": f"u{i:04d}" for i in range(n)})
+    for _ in range(6): assert _main(monkeypatch, "--state", st) == 1; L.t += 240
+    assert len(L.reads) == n and not L.removed               # one walk, spread over runs, then quiet but still red
+    L.t += 3600
+    for _ in range(4): assert _main(monkeypatch, "--state", st) == 1; L.t += 240
+    assert n < len(L.reads) < 2 * n and len(L.posted) == 1   # after an hour: one run's worth of reads; one alert in all
+    new = list_row(500, started="2026-12-17T16:30:00Z"); L.rows.append(new); L.owners["h500"] = "u0500"   # a new drip is still found at once
+    import datetime as dt; L.now = dt.datetime(2026, 12, 17, 10, 31)
+    _main(monkeypatch, "--state", st); assert "u0500" in L.reads and g._Cache(st).map["h500"][0] == "u0500"
+
+
 def test_unmatched_drip_due_now_is_named_at_once(monkeypatch, tmp_path):
     L = LiveShape(monkeypatch, [list_row(1, due="2026-12-17T14:10:00+00:00")], {})   # 08:10 Central
     assert _main(monkeypatch, "--state", str(tmp_path / "s.json")) == 1 and len(L.posted) == 1 and not L.removed
@@ -348,8 +362,16 @@ def test_matching_stops_when_reads_are_refused_and_reads_new_sellers_first(monke
     us = {f"h{i}": f"u{i:04d}" for i in range(20)}
     L = LiveShape(monkeypatch, [list_row(i) for i in range(20)], us); L.fail = set(us.values())
     assert _main(monkeypatch, "--state", str(tmp_path / "s.json")) == 1 and len(L.reads) == g.READ_OUTAGE + 1 and not L.removed
-    c = g._Cache(None); c.walk = {"u0000": L.t + 1}; L.fail = set(); L.reads = []
-    g.running_index("k", c, L.t); assert L.reads[-1] == "u0000" and not c.unmatched
+    c = g._Cache(None); c.walk = {"u0000": L.t - 10}; L.fail = set(); L.reads = []   # read an hour and more after the drips started
+    g.running_index("k", c, L.t); assert "u0000" not in L.reads and [h["uuid"] for h in c.unmatched] == ["h0"]
+    L.t += 3600; L.reads = []; g.running_index("k", c, L.t); assert L.reads == ["u0000"] and not c.unmatched   # tried again an hour later
+
+
+def test_a_walk_longer_than_an_hour_still_finishes(monkeypatch, tmp_path):
+    st = str(tmp_path / "s.json"); n = 900     # about 60 reads a run: 75 minutes or more
+    L = LiveShape(monkeypatch, [list_row(999)], {f"x{i}": f"u{i:04d}" for i in range(n)})
+    for _ in range(20): _main(monkeypatch, "--state", st); L.t += 240
+    assert len(L.reads) == len(set(L.reads)) == n
 
 
 def test_list_is_read_to_the_end_or_raises(monkeypatch):
