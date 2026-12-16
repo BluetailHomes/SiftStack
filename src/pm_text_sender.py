@@ -1702,6 +1702,12 @@ def run_am_start(args) -> int:
         why = send_holidays(now.year).get(now.date()) or no_text_day(now.date()) or now.strftime("%A")
         print(f"am-start starts nothing today ({why}: not a send day).")
         return 0
+    if live and getattr(args, "guard_state", None):
+        # GUARDFIRST: an alert, not a gate. It also catches a missed dispatcher or a killed guard step.
+        import drip_exit_guard
+        if not drip_exit_guard.full_result(args.guard_state, day):
+            _slack(f":rotating_light: Morning start {day}: no full drip protection check has finished today. Sellers already on a drip may "
+                   "be unchecked; check running drips by hand. New starts go ahead (each gets its own check).")
     pattern = gap_pattern(now.date())
     api = Sift(_env("REISIFT_API_KEY") or sys.exit("REISIFT_API_KEY missing"))
     marker, problem = load_ready_file(args.ready_file, batch_date)
@@ -2384,6 +2390,7 @@ def main() -> int:
     m.add_argument("--only-between", help="Central window like 09:50-12:00")
     m.add_argument("--ready-file", help="Friday readiness marker (topup_ready_<batch>.json); required for --send")
     m.add_argument("--batch-date", help="YYYY-MM-DD of the Batch tag (default today)")
+    m.add_argument("--guard-state", help="drip guard state file; alerts when today's full protection check has not finished")
     m.add_argument("--ignore-line-room", action="store_true",
                    help="manual only: start up to the 30-per-line ceiling, ignoring today's room estimate")
     m.set_defaults(fn=run_am_start)

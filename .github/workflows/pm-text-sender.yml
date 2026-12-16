@@ -111,6 +111,16 @@ jobs:
             if [ -n "$F" ]; then cp "$F" output/pm_texts/; echo "readiness marker $WANT from weekly-topup run $RUN"; break; fi
           done
           ls "output/pm_texts/$WANT" 2>/dev/null || echo "no $WANT found (am-start will not launch)"
+      # Read-only copy of the drip guard's memory (sms-auto-responder.yml saves it), to alert when today's
+      # full protection check never finished. A miss only alerts; it never stops the start.
+      - name: Restore drip guard state
+        if: steps.guard.outputs.skip != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: output/watch_state
+          key: watch-state-am-start-read-only
+          restore-keys: watch-state-
       - name: Start morning texts (dry run unless AM_START_LIVE is "true")
         env:
           REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
@@ -119,7 +129,7 @@ jobs:
           DRIP_SWAP_LIVE: ${{ vars.DRIP_SWAP_LIVE }}
         if: steps.guard.outputs.skip != 'true'
         run: |
-          ARGS="am-start --slack --ready-file output/pm_texts/topup_ready_$(TZ=America/Chicago date +%F).json"
+          ARGS="am-start --slack --ready-file output/pm_texts/topup_ready_$(TZ=America/Chicago date +%F).json --guard-state output/watch_state/drip_guard.json"
           if [ "$LIVE" = "true" ]; then ARGS="$ARGS --send"; fi
           if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.gate }}" = "true" ]; then ARGS="$ARGS --only-between 09:40-12:00"; fi
           python src/pm_text_sender.py $ARGS
