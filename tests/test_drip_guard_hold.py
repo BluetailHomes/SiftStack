@@ -25,7 +25,7 @@ def _wire(monkeypatch, searches, drips, removed, hold_fail=False):
             return searches.get("hold", [])
         return []
     monkeypatch.setattr(g, "search_records", search)
-    monkeypatch.setattr(g, "running_drips", lambda key, u: drips.get(u, []))
+    monkeypatch.setattr(g, "running_index", lambda key: {u: list(v) for u, v in drips.items() if v})
     monkeypatch.setattr(g, "remove_history", lambda key, h: removed.append(h) or True)
     import drip_swap
     monkeypatch.setattr(drip_swap, "swap_live", lambda: False)
@@ -42,7 +42,7 @@ def test_hold_record_with_running_drip_is_removed_even_if_prospecting(monkeypatc
           {"r1": [{"history_uuid": "h1", "name": "P1 drip", "status": "running"}]}, removed)
     st = g._run("k", ["Priority 1"], dry_run=False, cache=g._Cache(None))
     assert removed == ["h1"]
-    assert st["removed"] == 1 and st["candidates"] == 2
+    assert st["removed"] == 1 and st["candidates"] == 1   # r2 has no running drip
 
 
 def test_hold_dry_run_removes_nothing(monkeypatch):
@@ -61,8 +61,8 @@ def test_hold_search_failure_does_not_crash(monkeypatch):
 
 
 def test_untagged_running_drips_reports_only_unguarded(monkeypatch):
-    hist = {"results": [{"status": "running", "property": "pA"}, {"status": "running", "property": {"uuid": "pB"}},
-                        {"status": "completed", "property": "pC"}, {"status": "running", "property": "pA"}], "next": None}
+    hist = {"results": [{"history_uuid": "1", "status": "running", "property": "pA"}, {"history_uuid": "2", "status": "running", "property": {"uuid": "pB"}},
+                        {"status": "completed", "property": "pC"}, {"history_uuid": "4", "status": "running", "property": "pA"}], "next": None}
     det = {"pA": {"tags": ["Priority 1", "SMS Line A"]}, "pB": {"tags": [{"title": "Some New Cohort"}]}}
 
     def get(key, path):
@@ -96,7 +96,7 @@ def test_unguarded_drips_alert_posts_when_live(monkeypatch):
     posted = []
     _wire(monkeypatch, {}, {}, [])
     monkeypatch.setenv("DRIP_GUARD_UNTAGGED", "always")
-    monkeypatch.setattr(g, "untagged_running_drips", lambda key, tags: ["abcdef1234"])
+    monkeypatch.setattr(g, "untagged_running_drips", lambda key, tags, live=None: ["abcdef1234"])
     monkeypatch.setattr(pts, "_slack", lambda m: posted.append(m) or True)
     st = g._run("k", ["Priority 1"], dry_run=True, cache=g._Cache(None))
     assert st["untagged_running"] == 1 and posted == []                   # dry run: log only
@@ -150,7 +150,7 @@ def _fake_account(monkeypatch, records, drips, removed):
     monkeypatch.setattr(g, "_get", get)
     monkeypatch.setattr(g, "tag_uuids", lambda key, titles: ["t-p1"])
     monkeypatch.setattr(g, "search_records", search)
-    monkeypatch.setattr(g, "running_drips", lambda key, u: drips.get(u, []))
+    monkeypatch.setattr(g, "running_index", lambda key: {u: list(v) for u, v in drips.items() if v})
     monkeypatch.setattr(g, "remove_history", lambda key, h: removed.append(h) or True)
     import drip_swap
     monkeypatch.setattr(drip_swap, "swap_live", lambda: True)
@@ -201,7 +201,98 @@ def test_unguarded_drip_report_never_removes(monkeypatch):
     removed = []
     _fake_account(monkeypatch, [], {"loose": _drip("h-loose")}, removed)
     monkeypatch.setenv("DRIP_GUARD_UNTAGGED", "always")
-    monkeypatch.setattr(g, "untagged_running_drips", lambda key, tags: ["loose"])
+    monkeypatch.setattr(g, "untagged_running_drips", lambda key, tags, live=None: ["loose"])
     monkeypatch.setattr(pts, "_slack", lambda m: True)
     st = g._run("k", ["Priority 1"], dry_run=False, cache=g._Cache(None))
     assert removed == [] and st["removed"] == 0 and st["untagged_running"] == 1
+
+
+# --- GUARDFIRST (f5 review, 2026-12-16): only running drips are checked, and nothing unchecked looks green ---
+import pytest  # noqa: E402
+
+
+def _main(monkeypatch, *argv):
+    monkeypatch.setenv("REISIFT_API_KEY", "k"); monkeypatch.setenv("DRIP_GUARD_UNTAGGED", "never")
+    monkeypatch.setattr(sys, "argv", ["x", *argv])
+    return g.main()
+
+
+def _many(monkeypatch, n, running, cost, clock):
+    """n DNC-marked prospecting records, `running` of them with a drip; each phone check costs `cost` seconds."""
+    rows, checked = [{"uuid": f"u{i:04d}", "status": "prospecting"} for i in range(n)], []
+    _wire(monkeypatch, {}, {f"u{i:04d}": _drip(f"h{i}") for i in range(running)}, [])
+    monkeypatch.setattr(g, "search_records", lambda k, m, limit=200: [dict(r) for r in rows] if "CORRECT_DNC" in (m.get("any_phone_status") or []) else [])
+    monkeypatch.setattr(g.time, "time", lambda: clock[0])
+    def why(k, u): clock[0] += cost; checked.append(u)
+    monkeypatch.setattr(g, "phone_stop_reason", why)
+    monkeypatch.setattr(g, "BUDGET", 150); monkeypatch.setattr(g, "GATHER_BUDGET", 90)
+    return checked
+
+
+def test_records_without_a_drip_cost_nothing(monkeypatch):
+    checked = _many(monkeypatch, 600, 20, 2, [1.8e9])
+    assert _main(monkeypatch) == 0 and len(checked) == 20
+
+
+def test_deferral_is_red_and_every_record_is_reached(monkeypatch, tmp_path):
+    clock = [1.8e9]; checked = _many(monkeypatch, 400, 400, 2, clock); st = str(tmp_path / "s.json"); codes = []
+    monkeypatch.setattr(g, "full_due", lambda c, now=None: False)
+    for i in range(10):
+        clock[0] = 1.8e9 + i * 300; codes.append(_main(monkeypatch, "--state", st))
+    assert set(codes) == {1} and len(set(checked)) == 400   # was 262 of 400 never checked in 16 hours
+
+
+@pytest.mark.parametrize("bad", ["opt_out", "dnc", "CORRECT_DNC", "DEAD"])
+def test_each_failed_search_is_red(monkeypatch, bad):
+    _wire(monkeypatch, {}, {"r1": _drip("h1")}, [])
+    def search(k, m, limit=200):
+        if bad in m or bad in (m.get("any_phone_status") or []): raise RuntimeError("429")
+        return []
+    monkeypatch.setattr(g, "search_records", search)
+    assert _main(monkeypatch) == 1
+
+
+def test_no_tags_and_unreadable_list_are_red(monkeypatch):
+    _wire(monkeypatch, {}, {"r1": _drip("h1")}, []); monkeypatch.setattr(g, "tag_uuids", lambda k, t: [])
+    assert _main(monkeypatch) == 1
+    def boom(k): raise RuntimeError("500")
+    monkeypatch.setattr(g, "running_index", boom)
+    with pytest.raises(RuntimeError): _main(monkeypatch)
+
+
+def test_list_is_read_to_the_end_or_raises(monkeypatch):
+    pages = {0: {"results": [{"history_uuid": "a", "status": "running", "property": "p1"}], "next": "x"},
+             100: {"results": [{"history_uuid": "b", "status": "running", "property": {"uuid": "p2"}},
+                               {"history_uuid": "c", "status": "completed", "property": "p3"}], "next": None}}
+    monkeypatch.setattr(g, "_get", lambda k, path: pages[int(path.split("offset=")[1])])
+    assert sorted(g.running_index("k")) == ["p1", "p2"]
+    monkeypatch.setattr(g, "_get", lambda k, path: {"detail": "error"})
+    with pytest.raises(KeyError): g.running_index("k")
+
+
+def test_full_pass_alerts_with_ids_until_complete(monkeypatch, tmp_path):
+    import datetime as dt
+    import pm_text_sender as pts
+    clock = [1.8e9]; checked = _many(monkeypatch, 60, 60, 2, clock); st, posted = str(tmp_path / "s.json"), []
+    monkeypatch.setattr(pts, "_slack", lambda m: posted.append(m) or True)
+    monkeypatch.setattr(pts, "ct_now", lambda: dt.datetime(2026, 12, 17, 8, 5))
+    assert _main(monkeypatch, "--state", st) == 1 and "did NOT finish" in posted[0] and "u00" in posted[0]
+    monkeypatch.setattr(g, "GATHER_BUDGET", 1000); monkeypatch.setattr(g, "BUDGET", 1000); checked.clear()
+    assert _main(monkeypatch, "--state", st) == 0 and len(checked) == 60 and len(posted) == 1   # ignores the memory
+    c = g._Cache(st)
+    assert c.full_day == "2026-12-17" and not g.full_due(c)
+    c.full_day = ""
+    assert g.full_due(c, dt.datetime(2026, 12, 17, 8, 49)) and not g.full_due(c, dt.datetime(2026, 12, 17, 8, 50))
+    assert not g.full_due(c, dt.datetime(2026, 12, 19, 8, 5))   # Saturday
+
+
+def test_interrupted_full_pass_is_not_marked_done(monkeypatch, tmp_path):
+    import datetime as dt
+    import pm_text_sender as pts
+    _many(monkeypatch, 5, 5, 1, [1.8e9]); posted = []
+    monkeypatch.setattr(pts, "_slack", lambda m: posted.append(m) or True)
+    monkeypatch.setattr(pts, "ct_now", lambda: dt.datetime(2026, 12, 17, 8, 5))
+    def killed(k): raise KeyboardInterrupt
+    monkeypatch.setattr(g, "running_index", killed)
+    with pytest.raises(KeyboardInterrupt): _main(monkeypatch, "--state", str(tmp_path / "s.json"))
+    assert g._Cache(str(tmp_path / "s.json")).full_day == "" and "every running drip" in posted[0]

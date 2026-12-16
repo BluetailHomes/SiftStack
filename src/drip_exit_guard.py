@@ -131,24 +131,14 @@ def untagged_due(now: float | None = None) -> bool:
     return time.gmtime(now if now is not None else time.time()).tm_min < 5
 
 
-def untagged_running_drips(key: str, guarded_titles: list[str]) -> list[str]:
+def untagged_running_drips(key: str, guarded_titles: list[str], live: dict | None = None) -> list[str]:
     """A2 fail-closed report (CEO-1211-TXT, f5 option c): property uuids with a RUNNING drip but none of
     the guarded tags, so the status/DNC/wrong-phone checks above never look at them. Report only, no
     removal: a texting cohort's tag must be added to DRIP_GUARD_TAGS before its first enrollment.
     The account's drip-history list is small (382 rows on 2026-12-11), so this is a few GETs a run."""
     import pm_text_sender as pts
     want = {pts._tag_key(t) for t in guarded_titles}
-    running, off = [], 0
-    while True:
-        r = _get(key, f"/api/internal/drip-campaign-history/?limit=100&offset={off}")
-        rows = (r.get("results") if isinstance(r, dict) else r) or []
-        for h in rows:
-            if h.get("status") == "running":
-                p = h.get("property")
-                running.append(p.get("uuid") if isinstance(p, dict) else p)
-        off += 100
-        if not (isinstance(r, dict) and r.get("next")) or not rows or off > 20000:
-            break
+    running = list(running_index(key) if live is None else live)
     out = []
     for pu in dict.fromkeys(u for u in running if u):
         det = _get(key, f"/api/internal/property/{pu}/")
@@ -202,6 +192,27 @@ def running_drips(key: str, property_uuid: str) -> list[dict]:
     return [h for h in (d.get("results") or []) if h.get("status") == "running"]
 
 
+def running_index(key: str) -> dict[str, list[dict]]:
+    """Every running drip in the account, by property uuid (GUARDFIRST, 2026-12-16). A few list reads replace one
+    history read per candidate, so the guard only looks at records that can still be texted. Raises on any error."""
+    out, off = {}, 0
+    while True:
+        r = _get(key, f"/api/internal/drip-campaign-history/?limit=100&offset={off}")
+        rows = r["results"]
+        for h in rows:
+            p = h.get("property")
+            pu = p.get("uuid") if isinstance(p, dict) else p
+            if h.get("status") == "running" and not pu:
+                raise RuntimeError("running drip without a property in the list")
+            if h.get("status") == "running" and all(x["history_uuid"] != h["history_uuid"] for x in out.get(pu, [])):
+                out.setdefault(pu, []).append(h)
+        off += 100
+        if not r.get("next") or not rows:
+            return out
+        if off > 20000:
+            raise RuntimeError("drip list longer than 20,000 rows; not fully read")
+
+
 def remove_history(key: str, history_uuid: str) -> bool:
     try:
         _api(key).call(f"/api/internal/drip-campaign-history/{history_uuid}/", "DELETE")
@@ -214,25 +225,29 @@ def remove_history(key: str, history_uuid: str) -> bool:
 class _Cache:
     """Negative results from recent runs, so the 5-minute guard stops re-reading the same records.
 
-    nodrip:   running_drips() found nothing for this record.
-    phone_ok: the record's DNC/Wrong phone did not make it a stop candidate.
+    phone_ok:   the record's DNC-marked phone did not make it a stop candidate.
+    primary_ok: the record's Wrong/Dead phone is not the primary. Kept apart from phone_ok (2026-12-16): one
+                check passing must not skip the other.
     Each entry stores the record's status at the time ("sig"); a status change makes it stale at
     once. TTLs: 60 min for a closed (non-prospecting) status, whose drip can only restart through
     a status change back to prospecting (sig changes); 10 min for prospecting/no status. A drip
-    sends at most one text a day, so a 10-60 minute recheck never lets a second text out. Positive
+    sends at most one text a day. The full pass before texting ignores this memory. Positive
     results are never cached. No path = no cache (the old behaviour)."""
 
     CLOSED_TTL, OPEN_TTL, KEEP = 3600, 600, 86400
 
     def __init__(self, path: str | None):
         self.path = Path(path) if path else None
-        self.d: dict = {"nodrip": {}, "phone_ok": {}}
+        self.d: dict = {"phone_ok": {}, "primary_ok": {}}
+        self.full_day = ""       # last day the before-texting full pass finished
+        self.ignore = False      # full pass: check everything again
         self.hits = 0
         self._puts = 0
         if self.path and self.path.exists():
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
-                self.d = {k: dict(raw.get(k) or {}) for k in ("nodrip", "phone_ok")}
+                self.d = {k: dict(raw.get(k) or {}) for k in ("phone_ok", "primary_ok")}
+                self.full_day = str(raw.get("full_day") or "")
             except Exception as e:  # noqa: BLE001
                 LOG.warning("guard state unreadable, starting fresh: %s", e)
 
@@ -244,12 +259,19 @@ class _Cache:
         return self.OPEN_TTL if (r.get("status") or None) in ALLOWED_STATUSES else self.CLOSED_TTL
 
     def fresh(self, kind: str, r: dict) -> bool:
-        if not self.path:
+        if not self.path or self.ignore:
             return False
         e = self.d[kind].get(r["uuid"])
         ok = bool(e) and e.get("sig") == self._sig(r) and time.time() - e.get("at", 0) < self._ttl(r)
         self.hits += ok
         return ok
+
+    def last_wrong(self, r: dict) -> float:
+        return (self.d["primary_ok"].get(r["uuid"]) or {}).get("at", 0)
+
+    def last(self, r: dict) -> float:
+        """When this record's phones were last checked (0 = never), for longest-waiting-first order."""
+        return (self.d["phone_ok"].get(r["uuid"]) or {}).get("at", 0)
 
     def put(self, kind: str, r: dict) -> None:
         if self.path:
@@ -272,7 +294,7 @@ class _Cache:
             self.d[kind] = {u: e for u, e in self.d[kind].items() if e.get("at", 0) > cut}
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(self.d), encoding="utf-8")
+            self.path.write_text(json.dumps({**self.d, "full_day": self.full_day}), encoding="utf-8")
         except Exception as e:  # noqa: BLE001
             LOG.warning("could not save guard state: %s", e)
 
@@ -316,18 +338,50 @@ def keep_followup(h: dict, status) -> bool:
     return (h.get("name") or "").startswith("FU ") and (status or None) in ft.FU_KEEP_STATUSES
 
 
+FULL_WINDOW = ("08:00", "08:50")   # Central; the day's first texts go out from 09:50
+
+
+def full_due(cache: _Cache, now=None) -> bool:
+    """True on a send day between 08:00 and 08:50 CT until that day's full pass has finished."""
+    import pm_text_sender as pts
+    now = now or pts.ct_now()
+    return bool(cache.path) and pts.is_send_day(now.date()) and FULL_WINDOW[0] <= f"{now:%H:%M}" < FULL_WINDOW[1] \
+        and cache.full_day != now.date().isoformat()
+
+
+def unchecked(stats: dict) -> int:
+    """How many checks did not happen. Above 0 = the run is incomplete and must not look green."""
+    return sum(int(stats.get(k) or 0) for k in ("deferred", "unread", "search_failed", "no_tags", "hold_unread", "untagged_unread"))
+
+
 def run(key: str, tags: list[str], dry_run: bool, state_path: str | None = None) -> dict:
     cache = _Cache(state_path)
+    full = cache.ignore = full_due(cache)
+    stats: dict = {}
     try:
-        return _run(key, tags, dry_run, cache)
+        stats = _run(key, tags, dry_run, cache)
+        return stats
     finally:
+        if full:
+            import pm_text_sender as pts
+            if stats and not unchecked(stats) and not stats["failed"] and not dry_run:
+                cache.full_day = pts.ct_now().date().isoformat()
+                LOG.info("full pass before texting: complete")
+            elif not dry_run:
+                ids = stats.get("unchecked_ids") or []
+                msg = (":rotating_light: Drip guard: the full check before today's texts did NOT finish. "
+                       + (f"{len(ids)} record(s) with a running drip not checked: " + ", ".join(u[:8] for u in ids[:60]) if ids
+                          else "The list of running drips or a protection search could not be read, so treat every running drip as unchecked."))
+                LOG.error("%s", msg)
+                pts._slack(msg)
         cache.save()
 
 
 # Time budget (2026-11-30): the workflow step is killed at 7 minutes. Past GATHER_BUDGET the guard
-# stops reading more phone/primary checks; past BUDGET it stops checking drips; both save the cache
-# and exit cleanly, and the next run (5 minutes later) picks up the unchecked records because the
-# checked ones are now cached. A drip sends at most one text a day, so a 5-minute deferral is safe.
+# stops reading more phone/primary checks and saves the cache. Since 2026-12-16 (GUARDFIRST) only records
+# with a running drip are looked at, the longest-waiting first, so a deferred one is at the front of the
+# next run, and any deferral makes the run red. Nothing here assumes a deferral is safe: the full pass
+# before texting starts (full_due) must cover every running drip, or a person gets the record ids.
 BUDGET = int(os.environ.get("DRIP_GUARD_BUDGET_S", "330"))
 GATHER_BUDGET = int(BUDGET * 0.6)
 
@@ -335,11 +389,19 @@ GATHER_BUDGET = int(BUDGET * 0.6)
 def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
     t0 = time.time()
     stats = {"candidates": 0, "with_running_drip": 0, "removed": 0, "failed": 0, "unread": 0,
-             "swapped": 0, "restarts": 0, "cached": 0, "deferred": 0}
+             "swapped": 0, "restarts": 0, "cached": 0, "deferred": 0, "search_failed": 0, "running": 0, "unchecked_ids": []}
+    live = running_index(key)   # raises when unreadable: the run is red, never "nothing running"
+    stats["running"] = len(live)
     tuuids = tag_uuids(key, tags)
     if not tuuids:
-        LOG.error("No guard tags resolved; nothing to do.")
+        LOG.error("No guard tags resolved; NOTHING was checked.")
+        stats["no_tags"] = 1
+        stats["unchecked_ids"] = list(live)
         return stats
+
+    def skip(r: dict, kind: str) -> None:
+        stats[kind] += 1
+        stats["unchecked_ids"].append(r["uuid"])
 
     # Records in the guarded tags whose status is anything but prospecting/none.
     # DataSift's search has no "status is not null" filter, so ask for every
@@ -347,8 +409,8 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
     # client-side on the row's own status field as a belt-and-suspenders.
     must = {"any_tags": tuuids, "must_not": {"any_property_status": ["prospecting"]}}
     rows = search_records(key, must)
-    rows = [r for r in rows if (r.get("status") or None) not in ALLOWED_STATUSES]
-    LOG.info("%d guarded records in a non-prospecting status", len(rows))
+    rows = [r for r in rows if (r.get("status") or None) not in ALLOWED_STATUSES and r["uuid"] in live]
+    LOG.info("%d guarded records with a running drip in a non-prospecting status", len(rows))
 
     # STOP / opt-out safety net, regardless of status: an owner flagged DNC or
     # opt-out, or any phone on the record carrying a DNC status (a STOP reply
@@ -365,26 +427,27 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
         {"any_tags": tuuids, "any_phone_status": ["DNC", "CORRECT_DNC", "WRONG_DNC"]},
     ):
         try:
-            for r in search_records(key, extra):
-                if r["uuid"] in seen:
-                    continue
-                if "any_phone_status" in extra:
-                    if cache.fresh("nodrip", r) or cache.fresh("phone_ok", r):
-                        continue
-                    if time.time() - t0 > GATHER_BUDGET:
-                        stats["deferred"] += 1
-                        continue
-                    why = phone_stop_reason(key, r["uuid"])
-                    if not why:
-                        cache.put("phone_ok", r)
-                        continue
-                    r["_reason"] = why
-                else:
-                    r["_reason"] = "dnc/opt-out"
-                seen.add(r["uuid"])
-                rows.append(r)
+            found = [r for r in search_records(key, extra) if r["uuid"] in live and r["uuid"] not in seen]
         except Exception as e:  # noqa: BLE001
-            LOG.warning("opt-out search failed for %s: %s", extra, e)
+            LOG.error("opt-out search failed for %s: %s", extra, e)
+            stats["search_failed"] += 1
+            continue
+        for r in sorted(found, key=cache.last):   # longest-waiting first
+            if "any_phone_status" in extra:
+                if cache.fresh("phone_ok", r):
+                    continue
+                if time.time() - t0 > GATHER_BUDGET:
+                    skip(r, "deferred")
+                    continue
+                why = phone_stop_reason(key, r["uuid"])
+                if not why:
+                    cache.put("phone_ok", r)
+                    continue
+                r["_reason"] = why
+            else:
+                r["_reason"] = "dnc/opt-out"
+            seen.add(r["uuid"])
+            rows.append(r)
     # HOLD safety net (CEO-1211-TXT A1, 2026-12-11): a record in ANY holding cohort ("HOLD ..." tag)
     # gets no automated texts, whatever its status and whether or not it carries a guarded tag. A HOLD
     # added while a drip is running removes the drip before its next scheduled text (one text a day,
@@ -394,7 +457,7 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
         if not huuids:
             LOG.warning("no HOLD tags found in the account; HOLD safety net has nothing to check")
         for r in (search_records(key, {"any_tags": huuids}, limit=1000) if huuids else []):
-            if r["uuid"] in seen:
+            if r["uuid"] in seen or r["uuid"] not in live:
                 continue
             r["_reason"] = HOLD_REASON
             seen.add(r["uuid"])
@@ -411,7 +474,8 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
         wrong = search_records(key, {"any_tags": tuuids, "any_property_status": ["prospecting"],
                                      "any_phone_status": sorted(WRONG_PHONE_STATUSES)})
     except Exception as e:  # noqa: BLE001
-        LOG.warning("wrong-phone search failed: %s", e)
+        LOG.error("wrong-phone search failed: %s", e)
+        stats["search_failed"] += 1
         wrong = []
     # Primary swap (2026-11-13, DRIP_SWAP_LIVE): instead of removing the drip, move the primary to
     # the next Dial First/Second mobile (see drip_swap.py). DataSift may CLEAR the primary when it is
@@ -419,13 +483,11 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
     # primary is only acted on when the swap is live (the old guard never touched it).
     import drip_swap
     swap_on = drip_swap.swap_live()
-    for r in wrong:
-        if r["uuid"] in seen:
-            continue
-        if cache.fresh("nodrip", r) or cache.fresh("phone_ok", r):
+    for r in sorted((r for r in wrong if r["uuid"] in live and r["uuid"] not in seen), key=lambda r: cache.last_wrong(r)):
+        if cache.fresh("primary_ok", r):
             continue
         if time.time() - t0 > GATHER_BUDGET:
-            stats["deferred"] += 1
+            skip(r, "deferred")
             continue
         try:
             det = _get(key, f"/api/internal/property/{r['uuid']}/")
@@ -436,9 +498,10 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
                 r["_det"] = det
                 rows.append(r)
             else:
-                cache.put("phone_ok", r)
+                cache.put("primary_ok", r)
         except Exception as e:  # noqa: BLE001
-            LOG.warning("primary-phone check failed for %s: %s", r["uuid"], e)
+            LOG.error("primary-phone check failed for %s: %s", r["uuid"], e)
+            skip(r, "unread")
     stats["candidates"] = len(rows)
     LOG.info("%d candidates after adding DNC/opt-out and wrong-primary-phone records", len(rows))
 
@@ -446,22 +509,10 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
     rows.sort(key=lambda r: 0 if r.get("_reason") else 1)
     for r in rows:
         pu = r["uuid"]
-        if cache.fresh("nodrip", r):
-            continue
         if time.time() - t0 > BUDGET:
-            stats["deferred"] += 1
+            skip(r, "deferred")
             continue
-        try:
-            drips = running_drips(key, pu)
-        except Exception as e:  # noqa: BLE001
-            # Not a failure: nothing was changed, and the next run (5 minutes later)
-            # checks this record again. Only a failed removal fails the job.
-            LOG.warning("history read failed for %s (retried next run): %s", pu, e)
-            stats["unread"] += 1
-            continue
-        if not drips:
-            cache.put("nodrip", r)
-            continue
+        drips = live[pu]
         cache.drop(pu)
         stats["with_running_drip"] += 1
         if r.get("_reason") in (PRIMARY_WRONG, PRIMARY_CLEARED):
@@ -489,7 +540,7 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
     stats["cached"] = cache.hits
     if untagged_due() and time.time() - t0 < BUDGET:
         try:
-            loose = untagged_running_drips(key, tags)
+            loose = untagged_running_drips(key, tags, live)
             stats["untagged_running"] = len(loose)
             if loose:
                 msg = (f":warning: Drip exit guard: {len(loose)} running drip(s) on records with none of the guarded tags "
@@ -504,7 +555,8 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache) -> dict:
             LOG.warning("untagged-drip report failed: %s", e)
             stats["untagged_unread"] = 1
     if stats["deferred"]:
-        LOG.warning("time budget (%ss) reached: %d checks deferred to the next run", BUDGET, stats["deferred"])
+        LOG.error("time budget (%ss) reached: %d records with a running drip NOT checked this run: %s", BUDGET,
+                  stats["deferred"], ", ".join(u[:8] for u in stats["unchecked_ids"][:60]))
     return stats
 
 
@@ -633,12 +685,12 @@ def main() -> int:
         return 1 if stats["failed"] else 0
     tags = [t.strip() for t in a.tags.split(",") if t.strip()]
     stats = run(key, tags, a.dry_run, a.state)
-    LOG.info("Done: %s", stats)
-    if stats.get("hold_unread") or stats.get("untagged_unread"):
-        # Fail closed and visible (f5, 2026-12-11): a HOLD or unguarded-drip check that could not run
-        # must turn the job red, not pass silently. The next 5-minute run retries.
-        LOG.error("guard check could not run: hold_unread=%s untagged_unread=%s",
-                  stats.get("hold_unread", 0), stats.get("untagged_unread", 0))
+    LOG.info("Done: %s", {k: v for k, v in stats.items() if k != "unchecked_ids"})
+    if unchecked(stats):
+        # Fail closed and visible (f5, 2026-12-11; GUARDFIRST, 2026-12-16): any check that did not run turns
+        # the job red and names what was not checked. The next 5-minute run starts with those.
+        LOG.error("guard INCOMPLETE: %s", {k: stats.get(k) for k in ("deferred", "unread", "search_failed", "no_tags",
+                                                                     "hold_unread", "untagged_unread") if stats.get(k)})
         return 1
     return 1 if stats["failed"] else 0
 

@@ -228,7 +228,7 @@ def _guard(swap_on, dry_run=False, handle_ret=None):
          patch.object(drip_exit_guard, "search_records", side_effect=lambda k, m: [{"uuid": "p1", "status": "prospecting"}]
                       if "any_phone_status" in m and "WRONG" in m["any_phone_status"] else []), \
          patch.object(drip_exit_guard, "_get", return_value=_det(primary="")), \
-         patch.object(drip_exit_guard, "running_drips", return_value=DRIP), \
+         patch.object(drip_exit_guard, "running_index", side_effect=lambda k: {"p1": list(DRIP)}), \
          patch.object(drip_exit_guard, "remove_history", return_value=True) as rm, \
          patch.object(drip_exit_guard.time, "sleep"), \
          patch.object(s, "swap_live", return_value=swap_on), \
@@ -262,7 +262,7 @@ def test_guard_wrong_primary_not_live_removes_as_before():
          patch.object(drip_exit_guard, "search_records", side_effect=lambda k, m: [{"uuid": "p1", "status": "prospecting"}]
                       if "any_phone_status" in m and "WRONG" in m["any_phone_status"] else []), \
          patch.object(drip_exit_guard, "_get", return_value=_det()), \
-         patch.object(drip_exit_guard, "running_drips", return_value=DRIP), \
+         patch.object(drip_exit_guard, "running_index", side_effect=lambda k: {"p1": list(DRIP)}), \
          patch.object(drip_exit_guard, "remove_history", return_value=True) as rm, \
          patch.object(drip_exit_guard.time, "sleep"), \
          patch.object(s, "swap_live", return_value=False), \
