@@ -384,9 +384,9 @@ def _model_record(api: Sift, rec: dict, day: str, caller: str, stats: dict) -> d
                 continue
             o = e["payload"]["owner"]
             frm, to = (o.get("status") or [None, None])[0], (o.get("status") or [None, None])[-1]
+            if to == "CORRECT" and _auto_mark(e["_ct"], _primary_sets(evs, o.get("phone"))):
+                continue     # even on a confirmed number: it would hide the caller's own last mark (98)
             if o.get("phone") in auto:
-                if to == "CORRECT":
-                    continue
                 frm = "UNKNOWN" if frm == "CORRECT" else frm
             marks.append({"ct": e["_ct"], "phone": o.get("phone"), "frm": frm, "to": to, "by": _who(e)})
         m = {
@@ -537,26 +537,35 @@ def is_stop(text: str) -> bool:
 AUTO_CORRECT_SECS = 5
 
 
+def _primary_sets(evs: list[dict], number: str) -> list[dt.datetime]:
+    out = []
+    for e in evs:
+        pp = ((e.get("payload") or {}).get("owner") or {}).get("primary_phone")
+        if e.get("event_type") == "owner.updated" and isinstance(pp, list) and pp and _d10(pp[-1]) == _d10(number):
+            out.append(to_ct(e.get("timestamp") or ""))
+    return [t for t in out if t]
+
+
+def _auto_mark(at: dt.datetime | None, sets: list[dt.datetime]) -> bool:
+    """One Correct mark came with the number becoming primary (or has no readable time)."""
+    return at is None or any(abs((at - x).total_seconds()) <= AUTO_CORRECT_SECS for x in sets)
+
+
 def correct_source(evs: list[dict], number: str, before: str = "~") -> str | None:
     """Where a phone's Correct mark came from: "confirmed" (the seller's reply or a person), "auto", or None (the
     log doesn't show one). DataSift marks a number Correct by itself, in the same second, when it is set as the
     primary (seen live 2026-12-14), so such a mark says nothing about who answers it (f5, 2026-12-16). A
     confirmation stands until the number is marked Wrong/Dead. `before` = only events earlier than this timestamp."""
-    number, sets, marks = _d10(number), [], []
+    number, sets, marks = _d10(number), _primary_sets(evs, number), []
     for e in evs:
-        o = (e.get("payload") or {}).get("owner") or {}
-        t, at = e.get("timestamp") or "", to_ct(e.get("timestamp") or "")
-        if e.get("event_type") == "owner.updated" and isinstance(o.get("primary_phone"), list) and o["primary_phone"]:
-            if _d10(o["primary_phone"][-1]) == number and at:
-                sets.append(at)
-        elif e.get("event_type") == "owner.phone.status.updated" and _d10(o.get("phone")) == number and t < before:
+        o, t = (e.get("payload") or {}).get("owner") or {}, e.get("timestamp") or ""
+        if e.get("event_type") == "owner.phone.status.updated" and _d10(o.get("phone")) == number and t < before:
             st = o.get("status")
-            marks.append((t, at, st[-1] if isinstance(st, list) and st else st))
+            marks.append((t, to_ct(t), st[-1] if isinstance(st, list) and st else st))
     out = None
     for _, at, new in sorted(marks, key=lambda m: m[0]):
         if new == "CORRECT":
-            auto = at is None or any(abs((at - x).total_seconds()) <= AUTO_CORRECT_SECS for x in sets)
-            out = "confirmed" if not auto or out == "confirmed" else "auto"
+            out = "confirmed" if not _auto_mark(at, sets) or out == "confirmed" else "auto"
         elif new in ("WRONG", "DEAD", "WRONG_DNC"):
             out = None
     return out

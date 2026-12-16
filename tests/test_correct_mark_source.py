@@ -99,3 +99,13 @@ def test_the_daily_report_does_not_count_an_automatic_mark(monkeypatch):
     m = pts._model_record(api, {"uuid": "p1"}, "2026-12-16", "c", {"selected": 0, "skipped": 0, "errors": 0})
     assert m["phones"][N]["status"] == "UNKNOWN" and m["phones"]["8165550103"]["status"] == "CORRECT"
     assert [(x["phone"], x["frm"], x["to"]) for x in m["marks"]] == [(OTHER, "UNKNOWN", "NO_ANSWER"), ("8165550103", "UNKNOWN", "CORRECT")]
+
+
+def test_an_automatic_mark_never_hides_the_callers_last_mark(monkeypatch):
+    """98, 2026-12-16: confirmed earlier, No Answer today, then set as primary again by the automation."""
+    evs = [st("UNKNOWN", "CORRECT", "2026-12-10 16:00:00", source="smrtphone"), st("CORRECT", "NO_ANSWER", "2026-12-16 16:00:00", source="smrtphone"),
+           prim("2026-12-16 18:00:00"), st("NO_ANSWER", "CORRECT", "2026-12-16 18:00:00")]
+    monkeypatch.setattr(pts, "property_logs", lambda api, u: [dict(e) for e in evs])
+    det = {"uuid": "p1", "address": {}, "owner": {"phones": [{"number": N, "status": "CORRECT"}]}}
+    m = pts._model_record(type("A", (), {"call": lambda s, p, *a, **k: det})(), {"uuid": "p1"}, "2026-12-16", "c", {"selected": 0, "skipped": 0, "errors": 0})
+    assert [x["to"] for x in m["marks"]] == ["NO_ANSWER"] and m["phones"][N]["status"] == "CORRECT"
