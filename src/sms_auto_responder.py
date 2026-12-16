@@ -329,6 +329,47 @@ class DataSift:
             self.feed_truncated = True
         return out
 
+    def feed_resumable(self, ckpt: dict, now: dt.datetime, fallback: dt.datetime) -> tuple[list[dict], dict, str]:
+        """Checkpointed read (CEO-1216-IDEMP). ckpt = {"read_to": ts, "todo": [{"cursor", "until"}]}.
+        Newest stretch first (read_to -> now), then whatever earlier runs left unread. A stretch leaves `todo`
+        only when it was read to its end; an error or the time budget keeps its cursor for the next run.
+        Returns (inbound events, next checkpoint, problem); problem "" = everything up to `now` was read.
+        Each event carries "_cursor" (the page it came from) so a failed one can be re-read."""
+        fmt = "%Y-%m-%d %H:%M:%S"
+        try:
+            start = dt.datetime.strptime(ckpt["read_to"], fmt).replace(tzinfo=dt.timezone.utc) - dt.timedelta(minutes=FEED_OVERLAP_MIN)
+        except (KeyError, TypeError, ValueError):
+            start = fallback
+        todo = [{"cursor": None, "until": start.strftime(fmt)}] + list(ckpt.get("todo") or [])
+        out, left, problem = [], [], ""
+        self.manual_sends = []
+        t0 = time.monotonic()
+        for seg in todo:
+            cursor, until = seg["cursor"], seg["until"]
+            while True:
+                if not problem and time.monotonic() - t0 > self.FEED_BUDGET_S:
+                    problem = f"time budget ({self.FEED_BUDGET_S}s) used up"
+                if problem:
+                    left.append({"cursor": cursor, "until": until})
+                    break
+                page = self.get("/property/logs/", limit=100, **({"cursor": cursor} if cursor else {}))
+                if "results" not in page:
+                    problem = "DataSift returned an error page"
+                    continue
+                for e in page["results"]:
+                    if e["timestamp"] < until:
+                        break
+                    if e.get("event_type") == "owner.sms.received":
+                        out.append({**e, "_cursor": cursor})
+                    elif is_manual_send(e):
+                        self.manual_sends.append(e)
+                else:
+                    if page["results"] and page.get("next_cursor"):
+                        cursor = page["next_cursor"]
+                        continue
+                break
+        return out, {"read_to": now.strftime(fmt), "todo": left}, problem
+
     def sent_from_line(self, line: str, since: dt.datetime, until: dt.datetime, max_pages: int = 60) -> list[dict]:
         """Outbound SMS events sent from one of our lines between `since` and `until`, newest first."""
         out, cursor = [], None
@@ -407,6 +448,28 @@ def inbound_fingerprint(ev: dict) -> str:
 # (2422 Park, 24 s apart on 11-24). A later repeat is a new message and gets its own draft.
 RESEND_SECONDS = 120
 SEEN_KEEP_HOURS = 72
+
+
+# Events can reach the log a little late, so each checkpointed read steps back this far. Re-read texts are
+# caught by the message-board markers (already_handled).
+FEED_OVERLAP_MIN = 10
+
+
+def load_checkpoint(path: Path) -> dict:
+    """{} when missing or unreadable: the run then falls back to --since-minutes."""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_checkpoint(path: Path, ckpt: dict) -> None:
+    """Whole-file swap, so a run killed mid-write never leaves a broken checkpoint. No seller data in it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(ckpt), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def load_seen(path: Path | None) -> dict:
@@ -1092,6 +1155,9 @@ def main() -> int:
     ap.add_argument("--model", default=os.environ.get("SMS_RESPONDER_MODEL", "claude-sonnet-5-5"))
     ap.add_argument("--state", type=Path, default=None,
                     help="JSON of inbound fingerprints already drafted (dedupe across records and polls)")
+    ap.add_argument("--checkpoint", type=Path, default=None,
+                    help="JSON with how far the feed was read; resumes there instead of re-reading --since-minutes. "
+                         "Any unread part or failed text exits 4 (incomplete), never 0")
     ap.add_argument("-v", action="store_true")
     a = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if a.v else logging.INFO, format="%(levelname)s %(message)s")
@@ -1104,8 +1170,20 @@ def main() -> int:
     if not our_lines:
         log.error("OUR_LINES not set (repo secret / env): our own test texts would be drafted as seller replies"); return 2
     ds = DataSift(key); rules = load_rules()
-    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=a.since_minutes)
-    events = ds.feed(since)
+    now = dt.datetime.now(dt.timezone.utc)
+    since = now - dt.timedelta(minutes=a.since_minutes)
+    ckpt, problem = None, ""
+    if a.checkpoint:
+        old = load_checkpoint(a.checkpoint)
+        if not old:
+            log.warning("no checkpoint found; reading the last %d minutes", a.since_minutes)
+        events, ckpt, problem = ds.feed_resumable(old, now, since)
+        log.info("checkpoint: read from %s, %d stretch(es) left", old.get("read_to") or "lookback", len(ckpt["todo"]))
+        if problem:
+            log.error("inbound read INCOMPLETE: %s; the next run resumes where this one stopped", problem)
+            slack(f":warning: SMS responder: inbound read incomplete ({problem}). The next run resumes there.", needs_human=False)
+    else:
+        events = ds.feed(since)
     log.info("inbound texts since %s: %d", since.strftime("%H:%M UTC"), len(events))
     if getattr(ds, "feed_truncated", False):
         # Fail visible: older inbound texts (a STOP among them) were not read this run.
@@ -1114,7 +1192,7 @@ def main() -> int:
         slack(f":warning: SMS responder: the DataSift log feed hit its {ds.FEED_MAX_PAGES}-page / {ds.FEED_BUDGET_S}s cap before "
               f"{since.strftime('%H:%M UTC')}. Inbound texts older than the cap were not read this run; "
               "check recent replies (STOPs especially) by hand.", needs_human=True)
-    results = []
+    results, failed = [], 0
     seen = load_seen(a.state)
     for ev in sorted(events, key=lambda e: e["timestamp"]):
         dup = duplicate_of(ev, seen)
@@ -1135,6 +1213,9 @@ def main() -> int:
         if r.get("action") not in ("error",) and r.get("why") not in ("classifier failed", "message board unreadable"):
             # Retry-able failures stay unseen so the next poll tries again.
             seen[inbound_fingerprint(ev)] = {"ts": ev["timestamp"], "property": r.get("property")}
+        elif ckpt is not None:
+            failed += 1
+            ckpt["todo"].append({"cursor": ev.get("_cursor"), "until": ev["timestamp"]})   # re-read its page next run
         log.info("%s", log_line(r))
     if not a.dry_run:
         try:
@@ -1148,6 +1229,13 @@ def main() -> int:
     if a.state and not a.dry_run:
         a.state.parent.mkdir(parents=True, exist_ok=True)
         a.state.write_text(json.dumps(seen, indent=0), encoding="utf-8")
+    if ckpt is not None:
+        if not a.dry_run:   # saved only after every text above was handled: a killed run re-reads, never skips
+            uniq = {(t["cursor"], t["until"]): t for t in ckpt["todo"]}
+            save_checkpoint(a.checkpoint, {**ckpt, "todo": list(uniq.values())})
+        if problem or failed:
+            log.error("run INCOMPLETE: %s", "; ".join(x for x in (problem, f"{failed} text(s) to retry" if failed else "") if x))
+            return 4
     return 0
 
 
