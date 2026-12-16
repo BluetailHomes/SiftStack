@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hmac
+import hashlib
 import json
 import logging
 import os
@@ -233,7 +235,9 @@ class DataSift:
     def search(self, query: dict, limit: int = 20) -> list[dict]:
         r = self._req("POST", BASE + "/property/", headers=self.s,
                       json={"limit": limit, "offset": 0, "query": query})
-        return r.json().get("results", []) if r.status_code == 200 else []
+        if r.status_code != 200:   # an error is not "no record": the text must be retried (f5, 2026-12-16)
+            raise RuntimeError(f"record search failed ({r.status_code})")
+        return r.json().get("results", [])
 
     def property(self, uuid: str) -> dict:
         return self.get(f"/property/{uuid}/")
@@ -263,7 +267,9 @@ class DataSift:
 
     def running_drips(self, uuid: str) -> list[dict]:
         d = self.get("/drip-campaign-history/by-property/", property_uuid=uuid)
-        return [h for h in (d.get("results") or []) if h.get("status") == "running"]
+        if "results" not in d:   # an error is not "no drip": stop_drip_if_needed says "check by hand"
+            raise RuntimeError("drip history read failed")
+        return [h for h in (d["results"] or []) if h.get("status") == "running"]
 
     def remove_drip(self, history_uuid: str) -> bool:
         """Same DELETE the UI's "Remove from campaign" sends (verified live 2026-10-16)."""
@@ -340,27 +346,38 @@ class DataSift:
             start = dt.datetime.strptime(ckpt["read_to"], fmt).replace(tzinfo=dt.timezone.utc) - dt.timedelta(minutes=FEED_OVERLAP_MIN)
         except (KeyError, TypeError, ValueError):
             start = fallback
-        todo = [{"cursor": None, "until": start.strftime(fmt)}] + list(ckpt.get("todo") or [])
-        out, left, problem = [], [], ""
+        # Stretches without a page marker all start at the newest page, so one read down to the oldest covers them (7).
+        old = [dict(t) for t in ckpt.get("todo") or []]
+        top = min([start.strftime(fmt)] + [t["until"] for t in old if not t.get("cursor")])
+        todo = [{"cursor": None, "until": top}] + [t for t in old if t.get("cursor")]
+        out, left, problem, stop = [], [], "", False
         self.manual_sends = []
         t0 = time.monotonic()
-        for seg in todo:
+        for n, seg in enumerate(todo):
             cursor, until = seg["cursor"], seg["until"]
             while True:
-                if not problem and time.monotonic() - t0 > self.FEED_BUDGET_S:
-                    problem = f"time budget ({self.FEED_BUDGET_S}s) used up"
-                if problem:
-                    left.append({"cursor": cursor, "until": until})
+                if not stop and time.monotonic() - t0 > self.FEED_BUDGET_S:
+                    problem, stop = f"time budget ({self.FEED_BUDGET_S}s) used up", True
+                if stop:
+                    left.append({**seg, "cursor": cursor, "until": until})
                     break
                 page = self.get("/property/logs/", limit=100, **({"cursor": cursor} if cursor else {}))
                 if "results" not in page:
                     problem = "DataSift returned an error page"
-                    continue
+                    if n == 0:   # the newest stretch failed: DataSift trouble, not a bad marker; keep everything
+                        stop = True
+                        continue
+                    # This marker failed while the newest stretch read fine. Go on with the other stretches; after
+                    # MARKER_TRIES restart this one from the newest page, same end (a rejected marker never blocks).
+                    fails = seg.get("fails", 0) + 1 if cursor == seg["cursor"] else 1
+                    left.append({"cursor": None, "until": until} if fails >= MARKER_TRIES
+                                else {"cursor": cursor, "until": until, "fails": fails})
+                    break
                 for e in page["results"]:
                     if e["timestamp"] < until:
                         break
                     if e.get("event_type") == "owner.sms.received":
-                        out.append({**e, "_cursor": cursor})
+                        out.append({**e, "_cursor": cursor, "_ckpt": True})
                     elif is_manual_send(e):
                         self.manual_sends.append(e)
                 else:
@@ -370,15 +387,19 @@ class DataSift:
                 break
         return out, {"read_to": now.strftime(fmt), "todo": left}, problem
 
-    def sent_from_line(self, line: str, since: dt.datetime, until: dt.datetime, max_pages: int = 60) -> list[dict]:
-        """Outbound SMS events sent from one of our lines between `since` and `until`, newest first."""
-        out, cursor = [], None
+    def sent_from_line(self, line: str, since: dt.datetime, until: dt.datetime, max_pages: int = 60,
+                       cursor: str | None = None) -> list[dict]:
+        """Outbound SMS events sent from one of our lines between `since` and `until`, newest first.
+        `cursor` starts at a known feed page (the reply's own), so an old reply doesn't page from now."""
+        out = []
         for _ in range(max_pages):
             params = {"limit": 100}
             if cursor:
                 params["cursor"] = cursor
             page = self.get("/property/logs/", **params)
-            res = page.get("results", [])
+            if "results" not in page:
+                raise RuntimeError("sent-text log read failed")
+            res = page["results"]
             if not res:
                 break
             for e in res:
@@ -452,7 +473,16 @@ SEEN_KEEP_HOURS = 72
 
 # Events can reach the log a little late, so each checkpointed read steps back this far. Re-read texts are
 # caught by the message-board markers (already_handled).
-FEED_OVERLAP_MIN = 10
+FEED_OVERLAP_MIN = 60
+CHECKPOINT_FALLBACK_MIN = 1440   # no saved position (first run, lost cache): read a day, not 3 hours
+MARKER_TRIES = 3                 # runs a failing page marker gets before its stretch restarts from the newest page
+TEXT_TRIES = 6                   # runs a failing text gets before one alert hands it to a person
+DONE_KEEP_DAYS = 7
+
+
+def event_key(ev: dict, key: str) -> str:
+    """Keyed hash of one inbound text, so the cached checkpoint holds no number or message."""
+    return hmac.new(key.encode(), inbound_fingerprint(ev).encode(), hashlib.sha256).hexdigest()[:24]
 
 
 def load_checkpoint(path: Path) -> dict:
@@ -540,7 +570,7 @@ def _street_named(street: str, text: str) -> bool:
     return bool((num and re.search(rf"\b{num}\b", t)) or (len(name) >= 4 and re.search(rf"\b{re.escape(name)}\b", t)))
 
 
-def match_by_line(ds: DataSift, sms: dict, ts: str) -> tuple[dict | None, dict]:
+def match_by_line(ds: DataSift, sms: dict, ts: str, cursor: str | None = None) -> tuple[dict | None, dict]:
     """Find the property behind a reply from an unknown number, via our recent texts from the line it
     replied to. Returns (candidate or None, info). A candidate is {"prop", "owner", "to", "text"}.
     One property texted from that line in the window: use it. Several: use one only if the reply names
@@ -551,7 +581,7 @@ def match_by_line(ds: DataSift, sms: dict, ts: str) -> tuple[dict | None, dict]:
     if not line:
         return None, info
     cands: dict[str, dict] = {}
-    for e in ds.sent_from_line(line, at - dt.timedelta(hours=LINE_MATCH_HOURS), at):
+    for e in ds.sent_from_line(line, at - dt.timedelta(hours=LINE_MATCH_HOURS), at, **({"cursor": cursor} if cursor else {})):
         s = (e.get("payload") or {}).get("sms") or {}
         owner_uuid = e.get("resource") or s.get("owner")
         if not owner_uuid:
@@ -568,6 +598,19 @@ def match_by_line(ds: DataSift, sms: dict, ts: str) -> tuple[dict | None, dict]:
     if len(named) == 1:
         return named[0], info
     return None, info
+
+
+def post_note(ds: DataSift, prop_uuid: str, note: str) -> None:
+    """Post the handled-marker note, or tell a human what it said and raise so the text is retried
+    (f5, 2026-12-16: a lost note also lost its "DNC: FAILED, mark it by hand" line)."""
+    for i in range(3):
+        if ds.post_message(prop_uuid, note):
+            return
+        if i < 2:
+            time.sleep(5)
+    slack(f"*Could not save this note on the record; it will be retried*\n{note}\n"
+          f"https://app.reisift.io/records/properties/{prop_uuid}/details", needs_human=True)
+    raise RuntimeError("message board post failed")
 
 
 def add_number_dnc_if_stop(ds: DataSift, owner: dict, number: str, out: dict) -> str:
@@ -589,10 +632,12 @@ def add_number_dnc_if_stop(ds: DataSift, owner: dict, number: str, out: dict) ->
             else f"DNC: FAILED to add {number[-4:]} as {new}, mark it by hand")
 
 
-def flag_unmatched(sms: dict, ts: str, info: dict, dry_run: bool) -> bool:
-    """Post an unplaceable reply to Slack + Google Chat, once (only in the run that first sees it)."""
+def flag_unmatched(sms: dict, ts: str, info: dict, dry_run: bool, any_age: bool = False) -> bool:
+    """Post an unplaceable reply to Slack + Google Chat, once. Without a checkpoint, "once" = only while it is
+    UNMATCHED_FLAG_WINDOW_MIN old. With one (any_age) the caller remembers what was flagged, so an overnight
+    reply is flagged too, and an alert nobody received raises so it is retried."""
     at = dt.datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=dt.timezone.utc)
-    if dry_run or dt.datetime.now(dt.timezone.utc) - at > dt.timedelta(minutes=UNMATCHED_FLAG_WINDOW_MIN):
+    if dry_run or (not any_age and dt.datetime.now(dt.timezone.utc) - at > dt.timedelta(minutes=UNMATCHED_FLAG_WINDOW_MIN)):
         return False
     cands = info.get("candidates") or []
     line = info.get("line") or "?"
@@ -602,8 +647,10 @@ def flag_unmatched(sms: dict, ts: str, info: dict, dry_run: bool) -> bool:
         where = f"It could be any of these, texted from {line} in the last {LINE_MATCH_HOURS}h:\n{lst}"
     else:
         where = f"We sent nothing from {line} in the last {LINE_MATCH_HOURS}h, so it can't be matched."
-    slack(f"*Reply from an unknown number — needs a human*\n{digits(sms.get('origin_number'))} texted {line}:\n"
-          f"> {sms.get('message') or ''}\n{where}", needs_human=True)
+    sent = slack(f"*Reply from an unknown number — needs a human*\n{digits(sms.get('origin_number'))} texted {line}:\n"
+                 f"> {sms.get('message') or ''}\n{where}", needs_human=True)
+    if any_age and sent is False:
+        raise RuntimeError("unknown-number alert not delivered")
     return True
 
 
@@ -733,9 +780,10 @@ def classify(rules: str, ctx: dict, model: str) -> dict:
     return out
 
 
-def slack(text: str, needs_human: bool = False) -> None:
+def slack(text: str, needs_human: bool = False) -> bool:
     """Post to the chat webhooks. Slack gets every draft; Google Chat (Rahaf's space) gets only the
-    drafts flagged needs-a-human, unless GOOGLE_CHAT_ALL=true."""
+    drafts flagged needs-a-human, unless GOOGLE_CHAT_ALL=true. True if at least one post was accepted."""
+    ok = False
     for name, env in (("Slack", "SLACK_WEBHOOK_URL"), ("Google Chat", "GOOGLE_CHAT_WEBHOOK_URL")):
         url = os.environ.get(env)
         if not url:
@@ -743,9 +791,10 @@ def slack(text: str, needs_human: bool = False) -> None:
         if env == "GOOGLE_CHAT_WEBHOOK_URL" and not needs_human and os.environ.get("GOOGLE_CHAT_ALL", "").lower() != "true":
             continue
         try:
-            requests.post(url, json={"text": text}, timeout=15)
+            ok = requests.post(url, json={"text": text}, timeout=15).status_code < 300 or ok
         except Exception as e:  # noqa: BLE001
             log.warning("%s post failed: %s", name, e)
+    return ok
 
 
 def handle(ds: DataSift, rules: str, ev: dict, mode: str, dry_run: bool, model: str, our_lines: set[str]) -> dict:
@@ -759,10 +808,10 @@ def handle(ds: DataSift, rules: str, ev: dict, mode: str, dry_run: bool, model: 
     prop = pick_property(ds, owner_uuid, None)
     matched = None
     if not prop:
-        matched, info = match_by_line(ds, sms, ev["timestamp"])
+        matched, info = match_by_line(ds, sms, ev["timestamp"], ev.get("_cursor"))
         if not matched:
             result["why"] = "no property for owner; line match failed"
-            result["flagged"] = flag_unmatched(sms, ev["timestamp"], info, dry_run)
+            result["flagged"] = flag_unmatched(sms, ev["timestamp"], info, dry_run, any_age=bool(ev.get("_ckpt")))
             return result
         prop, owner_uuid = matched["prop"], matched["owner"]
         result["matched_via_line"] = matched["to"]
@@ -799,6 +848,7 @@ def handle(ds: DataSift, rules: str, ev: dict, mode: str, dry_run: bool, model: 
         "thread": thread, "inbound_number": inbound_number, "inbound_text": sms.get("message") or "",
     }
     result.update(property=pu, street=d["address"].get("street"), status=st)
+    ev["_property"] = pu   # for the give-up alert when a later step fails
     try:
         handled, today_any = (False, False) if dry_run else already_handled(ds, pu, sms.get("uuid", ""))
     except RuntimeError as e:
@@ -816,7 +866,7 @@ def handle(ds: DataSift, rules: str, ev: dict, mode: str, dry_run: bool, model: 
         result.update(action="photo", why="empty inbound (photo/MMS)")
         if dry_run:
             return result
-        ds.post_message(pu, f"{marker} PHOTO — owner sent a photo/MMS from {inbound_number}. "
+        post_note(ds, pu, f"{marker} PHOTO — owner sent a photo/MMS from {inbound_number}. "
                             "Open the conversation in smrtPhone to see it (photos don't show in DataSift).")
         if not today_any:
             slack(f"*Photo received* {d['address'].get('street')} from {inbound_number}. View it in smrtPhone.\n"
@@ -868,7 +918,7 @@ def handle(ds: DataSift, rules: str, ev: dict, mode: str, dry_run: bool, model: 
     if fu_line:
         note += "\n" + fu_line
         result["followup"] = fu_line
-    ds.post_message(pu, note)
+    post_note(ds, pu, note)
     slack(f"*Auto-reply draft* {d['address'].get('street')} — {out['category']}"
           f"{' — needs a human' if out.get('needs_human') else ''}\n"
           f"> {ctx['inbound_text']}\nSuggested: {out.get('reply') or '(none)'}\n"
@@ -1176,8 +1226,11 @@ def main() -> int:
     if a.checkpoint:
         old = load_checkpoint(a.checkpoint)
         if not old:
-            log.warning("no checkpoint found; reading the last %d minutes", a.since_minutes)
-        events, ckpt, problem = ds.feed_resumable(old, now, since)
+            log.warning("no checkpoint found; reading the last %d minutes", CHECKPOINT_FALLBACK_MIN)
+        events, ckpt, problem = ds.feed_resumable(old, now, now - dt.timedelta(minutes=CHECKPOINT_FALLBACK_MIN))
+        cut = (now - dt.timedelta(days=DONE_KEEP_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+        ckpt["done"] = {k: v for k, v in (old.get("done") or {}).items() if v >= cut}   # handled, flagged or handed to a person
+        ckpt["tries"] = dict(old.get("tries") or {})
         log.info("checkpoint: read from %s, %d stretch(es) left", old.get("read_to") or "lookback", len(ckpt["todo"]))
         if problem:
             log.error("inbound read INCOMPLETE: %s; the next run resumes where this one stopped", problem)
@@ -1195,6 +1248,9 @@ def main() -> int:
     results, failed = [], 0
     seen = load_seen(a.state)
     for ev in sorted(events, key=lambda e: e["timestamp"]):
+        ek = event_key(ev, key) if ckpt is not None else ""
+        if ek and ek in ckpt["done"]:
+            continue
         dup = duplicate_of(ev, seen)
         if dup:
             sms = (ev.get("payload") or {}).get("sms") or {}
@@ -1213,9 +1269,21 @@ def main() -> int:
         if r.get("action") not in ("error",) and r.get("why") not in ("classifier failed", "message board unreadable"):
             # Retry-able failures stay unseen so the next poll tries again.
             seen[inbound_fingerprint(ev)] = {"ts": ev["timestamp"], "property": r.get("property")}
+            if ckpt is not None:
+                ckpt["tries"].pop(ek, None)
+                ckpt["done"][ek] = ev["timestamp"]   # the overlap re-reads it; don't look its record up again
         elif ckpt is not None:
             failed += 1
-            ckpt["todo"].append({"cursor": ev.get("_cursor"), "until": ev["timestamp"]})   # re-read its page next run
+            ckpt["tries"][ek] = tries = ckpt["tries"].get(ek, 0) + 1
+            sms, pu = (ev.get("payload") or {}).get("sms") or {}, ev.get("_property") or r.get("property")
+            if tries >= TEXT_TRIES and not a.dry_run and slack(
+                    f"*A reply could not be processed after {tries} tries — needs a human*\n{digits(sms.get('origin_number'))} texted "
+                    f"{digits(sms.get('destination_number'))} at {ev['timestamp']} UTC:\n> {sms.get('message') or ''}\n"
+                    + (f"https://app.reisift.io/records/properties/{pu}/details" if pu else "No record found yet."), needs_human=True):
+                ckpt["done"][ek] = ev["timestamp"]
+                del ckpt["tries"][ek]
+            else:   # also when the alert itself failed: never dropped silently
+                ckpt["todo"].append({"cursor": ev.get("_cursor"), "until": ev["timestamp"]})   # re-read its page next run
         log.info("%s", log_line(r))
     if not a.dry_run:
         try:

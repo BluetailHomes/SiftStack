@@ -44,7 +44,7 @@ def test_overnight_stop_is_read_by_the_first_morning_run():
 def test_error_midway_resumes_at_that_page():
     ds = DS(feed(texts=[(400, "STOP")]), fail=[3])
     ev, c, problem = ds.feed_resumable({"read_to": ago(484)}, NOW, NOW)
-    assert said(ev) == [] and "error" in problem and c["todo"] == [{"cursor": "200", "until": ago(494)}]
+    assert said(ev) == [] and "error" in problem and c["todo"] == [{"cursor": "200", "until": ago(544)}]
     ev, c, problem = ds.feed_resumable(c, NOW, NOW)
     assert said(ev) == ["STOP"] and not problem and c["todo"] == []
 
@@ -52,12 +52,12 @@ def test_error_midway_resumes_at_that_page():
 def test_error_on_the_first_page_keeps_the_whole_stretch():
     ds = DS(feed(texts=[(5, "STOP")]), fail=[1])
     _, c, problem = ds.feed_resumable({"read_to": ago(30)}, NOW, NOW)
-    assert problem and c["todo"] == [{"cursor": None, "until": ago(40)}]
+    assert problem and c["todo"] == [{"cursor": None, "until": ago(90)}]
     assert said(ds.feed_resumable(c, NOW, NOW)[0]).count("STOP") >= 1
 
 
 def test_backlog_longer_than_one_budget_finishes_over_several_runs(monkeypatch):
-    ds = DS(feed(n=3000, texts=[(2900, "STOP")])); c, got, runs = {"read_to": ago(2950)}, [], 0
+    ds = DS(feed(n=3000, texts=[(2900, "STOP")])); c, got, runs = {"read_to": ago(2900)}, [], 0
     clock = iter(range(10 ** 6)); monkeypatch.setattr(r.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(r.DataSift, "FEED_BUDGET_S", 8)
     while True:
@@ -70,6 +70,7 @@ def test_backlog_longer_than_one_budget_finishes_over_several_runs(monkeypatch):
 def test_missing_or_broken_checkpoint_falls_back(tmp_path):
     p = tmp_path / "c.json"; assert r.load_checkpoint(p) == {}
     p.write_text("{bro"); assert r.load_checkpoint(p) == {}
+    assert r.CHECKPOINT_FALLBACK_MIN == 1440
     ev, _, _ = DS(feed(texts=[(100, "hi"), (400, "old")])).feed_resumable({}, NOW, NOW - dt.timedelta(minutes=180))
     assert said(ev) == ["hi"]
 
@@ -105,3 +106,91 @@ def test_killed_run_and_dry_run_leave_the_checkpoint_alone(monkeypatch, tmp_path
     assert (tmp_path / "c.json").read_text() == before
     _main(monkeypatch, tmp_path, DS(feed(texts=[(50, "STOP")])), lambda *a: {"ts": "t", "action": "draft"}, "--dry-run")
     assert (tmp_path / "c.json").read_text() == before
+
+
+# --- f5 review of a64ce83 ---
+import pytest  # noqa: E402
+
+
+class Resp:
+    def __init__(self, code, body=None): self.status_code, self._b, self.text = code, body or {}, ""
+    def json(self): return self._b
+
+
+def unmatched(text="STOP", m=400):
+    return {"timestamp": ago(m), "event_type": "owner.sms.received", "resource": "ghost",
+            "payload": {"sms": {"uuid": "abcdef12-0", "origin_number": "8165550101", "destination_number": "8165550102", "message": text}}}
+
+
+def run_real(monkeypatch, tmp_path, ds, alerts, delivered=True):
+    def fake_slack(text, needs_human=False):
+        alerts.append(text); return delivered
+    real_set = monkeypatch.setattr
+    for k in ("REISIFT_API_KEY", "ANTHROPIC_API_KEY"): monkeypatch.setenv(k, "k")
+    monkeypatch.setenv("OUR_LINES", "5550000000")
+    real_set(r, "DataSift", lambda k: ds); real_set(r, "OUT_DIR", tmp_path / "o"); real_set(r, "slack", fake_slack)
+    real_set(r, "manual_send_exits", lambda *a: []); real_set(r, "load_rules", lambda: "")
+    real_set(sys, "argv", ["x", "--checkpoint", str(tmp_path / "c.json")])
+    return r.main()
+
+
+def test_1_overnight_unmatched_stop_is_flagged_once(monkeypatch, tmp_path):
+    ds = DS([unmatched()]); ds.search = lambda *a, **k: []; alerts = []
+    (tmp_path / "c.json").write_text(json.dumps({"read_to": ago(484)}))
+    assert run_real(monkeypatch, tmp_path, ds, alerts, delivered=False) == 4   # nobody got it: retried
+    assert run_real(monkeypatch, tmp_path, ds, alerts) == 0 and len(alerts) == 2
+    assert run_real(monkeypatch, tmp_path, ds, alerts) == 0 and len(alerts) == 2
+    saved = (tmp_path / "c.json").read_text()
+    assert "8165550101" not in saved and "STOP" not in saved
+
+
+def test_2_failed_search_is_retried_not_no_record(monkeypatch, tmp_path):
+    ds = DS([unmatched()]); ds._req = lambda *a, **k: Resp(429); alerts = []
+    with pytest.raises(RuntimeError): ds.search({})
+    (tmp_path / "c.json").write_text(json.dumps({"read_to": ago(484)}))
+    assert run_real(monkeypatch, tmp_path, ds, alerts) == 4 and alerts == []
+    ds.search = lambda *a, **k: []
+    assert run_real(monkeypatch, tmp_path, ds, alerts) == 0 and len(alerts) == 1
+
+
+def test_2_failed_sent_log_and_drip_reads_raise():
+    ds = r.DataSift("k"); ds.get = lambda *a, **k: {}
+    with pytest.raises(RuntimeError): ds.sent_from_line("1", NOW, NOW)
+    with pytest.raises(RuntimeError): ds.running_drips("p")
+    assert "check by hand" in r.stop_drip_if_needed(ds, "p", {"category": "stop"}, True)
+
+
+def test_3_failed_note_tells_a_human_and_raises(monkeypatch):
+    said_, ds = [], r.DataSift("k"); monkeypatch.setattr(r.time, "sleep", lambda s: None)
+    monkeypatch.setattr(r, "slack", lambda t, needs_human=False: said_.append(t) or True)
+    ds.post_message = lambda *a: False
+    with pytest.raises(RuntimeError): r.post_note(ds, "p", "DNC: FAILED, mark it by hand")
+    assert len(said_) == 1 and "mark it by hand" in said_[0]
+    ds.post_message = lambda *a: True; r.post_note(ds, "p", "x"); assert len(said_) == 1
+
+
+def test_4_rejected_marker_blocks_nothing_and_restarts():
+    class Bad(DS):
+        def get(self, path, **p): return {} if p.get("cursor") == "bad" else super().get(path, **p)
+    ds = Bad(feed(texts=[(400, "STOP"), (700, "WRONG")]))
+    c = {"read_to": ago(0), "todo": [{"cursor": "bad", "until": ago(720)}, {"cursor": "300", "until": ago(450)}]}
+    ev, c, problem = ds.feed_resumable(c, NOW, NOW)
+    assert said(ev) == ["STOP"] and problem and c["todo"] == [{"cursor": "bad", "until": ago(720), "fails": 1}]
+    got = []
+    for _ in range(3): ev, c, problem = ds.feed_resumable(c, NOW, NOW); got += said(ev)
+    assert "WRONG" in got and not problem and c["todo"] == []
+
+
+def test_6_text_that_always_fails_alerts_once_then_stops(monkeypatch, tmp_path):
+    ds = DS([unmatched(m=5)]); alerts = []
+    def boom(*a, **k): raise RuntimeError("x")
+    ds.search = boom; codes = [run_real(monkeypatch, tmp_path, ds, alerts) for _ in range(8)]
+    assert codes == [4] * 6 + [0, 0] and len(alerts) == 1 and "needs a human" in alerts[0]
+
+
+def test_7_outages_do_not_pile_up():
+    ds = DS(feed(n=300), fail=range(1, 13)); c = {"read_to": ago(30)}
+    for _ in range(12): _, c, _ = ds.feed_resumable(c, NOW, NOW)
+    assert len(c["todo"]) == 1 and c["todo"][0]["until"] == ago(90)
+    ds.calls = 100; _, c, problem = ds.feed_resumable(c, NOW, NOW)
+    assert ds.calls == 101 and not problem and c["todo"] == []

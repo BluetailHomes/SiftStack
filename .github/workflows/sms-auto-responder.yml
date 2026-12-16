@@ -99,6 +99,7 @@ jobs:
           ARGS="--since-minutes ${{ github.event.inputs.since_minutes || '180' }}"
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           # Normal polls resume from the saved read position; a manual run with another lookback re-reads that window.
+          # A manual run left at 180 also resumes; it does not re-read 3 hours.
           if [ "${{ github.event.inputs.since_minutes || '180' }}" = "180" ]; then ARGS="$ARGS --checkpoint output/watch_state/inbound_checkpoint.json"; fi
           python src/sms_auto_responder.py $ARGS
       # Drip exit guard rides on this job (added 2026-10-21) so it runs every 5 minutes on the
