@@ -603,11 +603,18 @@ def match_by_line(ds: DataSift, sms: dict, ts: str, cursor: str | None = None) -
 def post_note(ds: DataSift, prop_uuid: str, note: str) -> None:
     """Post the handled-marker note, or tell a human what it said and raise so the text is retried
     (f5, 2026-12-16: a lost note also lost its "DNC: FAILED, mark it by hand" line)."""
+    head = note.split("]")[0] + "]"   # "[auto-reply xxxxxxxx]"
     for i in range(3):
-        if ds.post_message(prop_uuid, note):
-            return
+        try:
+            if ds.post_message(prop_uuid, note):
+                return
+        except requests.RequestException as e:   # timeout: it may have been saved
+            log.warning("note post unclear: %s", e)
         if i < 2:
             time.sleep(5)
+        # SAFERETRY: look before posting again. An unreadable board raises: no second copy on a guess.
+        if any(head in (m.get("message") or "") for m in ds.messages(prop_uuid)):
+            return
     slack(f"*Could not save this note on the record; it will be retried. This first note has the right opt-out scope*\n{note}\n"
           f"https://app.reisift.io/records/properties/{prop_uuid}/details", needs_human=True)
     raise RuntimeError("message board post failed")

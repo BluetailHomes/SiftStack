@@ -163,7 +163,7 @@ def test_2_failed_sent_log_and_drip_reads_raise():
 def test_3_failed_note_tells_a_human_and_raises(monkeypatch):
     said_, ds = [], r.DataSift("k"); monkeypatch.setattr(r.time, "sleep", lambda s: None)
     monkeypatch.setattr(r, "slack", lambda t, needs_human=False: said_.append(t) or True)
-    ds.post_message = lambda *a: False
+    ds.post_message = lambda *a: False; ds.messages = lambda u: []
     with pytest.raises(RuntimeError): r.post_note(ds, "p", "DNC: FAILED, mark it by hand")
     assert len(said_) == 1 and "mark it by hand" in said_[0]
     ds.post_message = lambda *a: True; r.post_note(ds, "p", "x"); assert len(said_) == 1
@@ -210,3 +210,25 @@ def test_resend_logged_only_by_the_next_run_gets_one_alert(monkeypatch, tmp_path
         ds = DS(ev); ds.search = lambda *a, **k: []
         assert run_real(monkeypatch, tmp_path, ds, alerts) == 0
     assert len(alerts) == 1
+
+
+@pytest.mark.parametrize("how", ["timeout", "http 500"])
+def test_saferetry_unclear_post_that_was_saved_is_not_posted_twice(monkeypatch, how):
+    board, alerts, ds = [], [], r.DataSift("k"); monkeypatch.setattr(r.time, "sleep", lambda s: None)
+    monkeypatch.setattr(r, "slack", lambda *a, **k: alerts.append(1) or True)
+    def post(uuid, text):
+        board.append({"message": text})   # it WAS saved
+        if how == "timeout": raise r.requests.Timeout()
+        return False
+    ds.post_message, ds.messages = post, lambda u: board
+    r.post_note(ds, "p", "[auto-reply abcdef12] DRAFT")
+    assert len(board) == 1 and not alerts
+
+
+def test_saferetry_unreadable_board_never_reposts_on_a_guess(monkeypatch):
+    n, ds = [], r.DataSift("k"); monkeypatch.setattr(r.time, "sleep", lambda s: None)
+    ds.post_message = lambda *a: n.append(1) and False
+    def unreadable(u): raise RuntimeError("board read failed")
+    ds.messages = unreadable
+    with pytest.raises(RuntimeError): r.post_note(ds, "p", "[auto-reply abcdef12] DRAFT")
+    assert len(n) == 1
