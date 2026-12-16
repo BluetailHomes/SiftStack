@@ -57,6 +57,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -133,21 +134,12 @@ def untagged_due(now: float | None = None) -> bool:
     return time.gmtime(now if now is not None else time.time()).tm_min < 5
 
 
-def untagged_running_drips(key: str, guarded_titles: list[str], live: dict | None = None) -> list[str]:
+def untagged_running_drips(key: str, tuuids: list[str], live: dict) -> list[str]:
     """A2 fail-closed report (CEO-1211-TXT, f5 option c): property uuids with a RUNNING drip but none of
     the guarded tags, so the status/DNC/wrong-phone checks above never look at them. Report only, no
-    removal: a texting cohort's tag must be added to DRIP_GUARD_TAGS before its first enrollment.
-    The account's drip-history list is small (382 rows on 2026-12-11), so this is a few GETs a run."""
-    import pm_text_sender as pts
-    want = {pts._tag_key(t) for t in guarded_titles}
-    running = list(running_index(key) if live is None else live)
-    out = []
-    for pu in dict.fromkeys(u for u in running if u):
-        det = _get(key, f"/api/internal/property/{pu}/")
-        titles = {pts._tag_key(t if isinstance(t, str) else (t or {}).get("title")) for t in det.get("tags") or []}
-        if not titles & want:
-            out.append(pu)
-    return out
+    removal: a texting cohort's tag must be added to DRIP_GUARD_TAGS before its first enrollment."""
+    guarded = {r["uuid"] for r in search_records(key, {"any_tags": tuuids})}
+    return [pu for pu in live if pu not in guarded]
 
 
 def search_records(key: str, must: dict, limit: int = 200) -> list[dict]:
@@ -194,25 +186,98 @@ def running_drips(key: str, property_uuid: str) -> list[dict]:
     return [h for h in (d.get("results") or []) if h.get("status") == "running"]
 
 
-def running_index(key: str) -> dict[str, list[dict]]:
-    """Every running drip in the account, by property uuid (GUARDFIRST, 2026-12-16). A few list reads replace one
-    history read per candidate, so the guard only looks at records that can still be texted. Raises on any error."""
+MAP_SHARE = 0.4          # of a run's budget: the most it spends matching drips to sellers
+UNMATCHED_MIN = 60       # a drip not matched to a seller this long after the guard first saw it is reported to a person
+
+
+def running_rows(key: str) -> list[dict]:
+    """Every running drip row in the account. Raises on any error. A list row has `uuid` (= `history_uuid` in the
+    by-property rows), started_at, details.next_run_at, DataSift's internal property NUMBER (no endpoint takes it)
+    and no drip name (seen live 2026-12-16)."""
     out, off = {}, 0
     while True:
         r = _get(key, f"/api/internal/drip-campaign-history/?limit=100&offset={off}")
         rows = r["results"]
-        for h in rows:
-            p = h.get("property")
-            pu = p.get("uuid") if isinstance(p, dict) else p
-            if h.get("status") == "running" and not pu:
-                raise RuntimeError("running drip without a property in the list")
-            if h.get("status") == "running" and all(x["history_uuid"] != h["history_uuid"] for x in out.get(pu, [])):
-                out.setdefault(pu, []).append(h)
+        out.update({h["uuid"]: h for h in rows if h["status"] == "running"})
         off += 100
         if not r.get("next") or not rows:
-            return out
+            return list(out.values())
         if off > 20000:
             raise RuntimeError("drip list longer than 20,000 rows; not fully read")
+
+
+def running_index(key: str, cache: "_Cache", t0: float) -> dict[str, list[dict]]:
+    """Every running drip by property uuid (GUARDFIRST, 2026-12-16), as {list row + history_uuid + name}. Only new
+    drips cost a lookup: the match is saved in the state file. Drips not matched yet go to cache.unmatched; they
+    count as unchecked, never as "nothing running"."""
+    rows = running_rows(key)
+    cache.map = {h["uuid"]: cache.map[h["uuid"]] for h in rows if h["uuid"] in cache.map}
+    new = {h["uuid"]: h for h in rows if h["uuid"] not in cache.map}
+    if new:
+        try:
+            _match_new(key, new, cache, t0 + BUDGET * MAP_SHARE)
+        except Exception as e:  # noqa: BLE001
+            LOG.error("matching drips to sellers failed: %s", e)
+    out: dict[str, list[dict]] = {}
+    for h in rows:
+        if h["uuid"] in cache.map:
+            pu, name = cache.map[h["uuid"]]
+            out.setdefault(pu, []).append({**h, "history_uuid": h["uuid"], "name": name})
+    cache.unmatched = [h for h in rows if h["uuid"] not in cache.map]
+    return out
+
+
+def _match_new(key: str, new: dict[str, dict], cache: "_Cache", deadline: float) -> None:
+    """Read sellers' own drip lists until every new drip has its seller and name, or the time is up. Only sellers on
+    the new drips' lines, those not read since the drips started first."""
+    import pm_text_sender as pts
+    rows = _get(key, "/api/internal/tag/?offset=0&limit=10000&ordering=title")["results"]
+    lines = {t["title"]: t["uuid"] for t in rows if t["title"].startswith("SMS Line ")}
+    want = set()
+    for h in new.values():
+        title = (((h.get("details") or {}).get("event_extra_info") or {}).get("source") or {}).get("title") or ""
+        m = re.search(r"\bLine (\w+)", title)
+        want.add(lines.get(f"SMS Line {m.group(1)}") if m else None)
+    tags = sorted(lines.values()) if None in want else sorted(want)
+    if not tags:
+        return
+    starts = [pts.to_ct((h.get("started_at") or "").replace("Z", "")) for h in new.values()]
+    since = time.time() - min(((pts.ct_now().replace(tzinfo=None) - _naive(t)).total_seconds() for t in starts if t), default=0)
+    known = {pu for pu, _ in cache.map.values()}
+    todo = search_records(key, {"any_tags": tags})
+    todo.sort(key=lambda r: (cache.walk.get(r["uuid"], 0) >= since, r["uuid"] in known, (r.get("status") or "").lower() != "prospecting",
+                             cache.walk.get(r["uuid"], 0), r["uuid"]))
+    left, errors = set(new), 0
+    for r in todo:
+        if not left or time.time() > deadline or errors > READ_OUTAGE:
+            return
+        try:
+            found = _get(key, f"/api/internal/drip-campaign-history/by-property/?property_uuid={r['uuid']}")["results"]
+        except Exception as e:  # noqa: BLE001
+            LOG.error("drips unreadable for %s: %s", r["uuid"], e)
+            errors += 1
+            continue
+        cache.walk[r["uuid"]] = time.time()
+        for x in found:
+            if x.get("history_uuid") in left and x.get("name"):   # no name = a follow-up drip can't be told apart
+                cache.map[x["history_uuid"]] = [r["uuid"], x["name"]]
+                left.discard(x["history_uuid"])
+
+
+def report_unmatched(cache: "_Cache", dry_run: bool, now) -> None:
+    """Name drips whose seller is still unknown when the next text is close or an hour of tries has failed."""
+    import datetime as dt
+    named, late = cache.full.setdefault("named_drips", []), []
+    for h in cache.unmatched:
+        due, first = next_text([h]), cache.walk.setdefault("drip:" + h["uuid"], time.time())
+        if h["uuid"] not in named and (not due or due <= now + dt.timedelta(minutes=NEXT_RUN_MIN)
+                                       or time.time() - first >= UNMATCHED_MIN * 60):
+            late.append(h["uuid"])
+    if late:
+        _post_once(cache, "unmatched:" + late[0], f":rotating_light: Drip guard: {len(late)} running drip(s) could not be matched to a seller, so "
+                   "their protections are NOT checked and their texts can still go out. Drip history ids: " + ", ".join(u[:8] for u in late), dry_run)
+        if not dry_run:
+            named += late
 
 
 def remove_history(key: str, history_uuid: str) -> bool:
@@ -242,6 +307,9 @@ class _Cache:
         self.path = Path(path) if path else None
         self.d: dict = {"phone_ok": {}, "primary_ok": {}}
         self.full: dict = {}     # today's full pass: see full_phase()
+        self.map: dict = {}      # running drip history uuid -> [property uuid, drip name]
+        self.walk: dict = {}     # property uuid -> when its own drip list was last read
+        self.unmatched: list = []   # this run's running drips without a known seller
         self.hits = 0
         self._puts = 0
         if self.path and self.path.exists():
@@ -249,6 +317,7 @@ class _Cache:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
                 self.d = {k: dict(raw.get(k) or {}) for k in ("phone_ok", "primary_ok")}
                 self.full = raw.get("full") if isinstance(raw.get("full"), dict) else {}
+                self.map, self.walk = dict(raw.get("map") or {}), dict(raw.get("walk") or {})
             except Exception as e:  # noqa: BLE001
                 LOG.warning("guard state unreadable, starting fresh: %s", e)
 
@@ -293,9 +362,10 @@ class _Cache:
         cut = time.time() - self.KEEP
         for kind in self.d:
             self.d[kind] = {u: e for u, e in self.d[kind].items() if e.get("at", 0) > cut}
+        self.walk = {u: at for u, at in self.walk.items() if at > cut}
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps({**self.d, "full": self.full}), encoding="utf-8")
+            self.path.write_text(json.dumps({**self.d, "full": self.full, "map": self.map, "walk": self.walk}), encoding="utf-8")
         except Exception as e:  # noqa: BLE001
             LOG.warning("could not save guard state: %s", e)
 
@@ -348,7 +418,7 @@ CUTOFF_TAG = "Drip Check Unfinished"
 
 def full_phase(cache: _Cache, now=None) -> bool:
     """True while today's full pass still has sellers to check (GUARDFIRST). State, reset each send day:
-    {"day", "list": the drips running at the day's first run, "ok": checked, "cut": removed unchecked,
+    {"day", "list": the running drips started before today, "ok": checked, "cut": removed unchecked,
      "named": ids already alerted, "alerted": alerts already sent, "result": "" or "complete"}."""
     import pm_text_sender as pts
     now = now or pts.ct_now()
@@ -416,7 +486,7 @@ def _post_once(cache: _Cache, what: str, msg: str, dry_run: bool) -> None:
 def unchecked(stats: dict) -> int:
     """How many checks did not happen. Above 0 = the run is incomplete and must not look green."""
     return sum(int(stats.get(k) or 0) for k in ("deferred", "unread", "search_failed", "no_tags", "hold_unread",
-                                                "untagged_unread", "full_left"))
+                                                "untagged_unread", "full_left", "unmatched"))
 
 
 def full_pass(key: str, live: dict, act, dry_run: bool, cache: _Cache, stats: dict, t0: float) -> None:
@@ -428,8 +498,8 @@ def full_pass(key: str, live: dict, act, dry_run: bool, cache: _Cache, stats: di
     import drip_swap
     import pm_text_sender as pts
     f, now = cache.full, _naive(pts.ct_now())
-    if f.get("list") is None:
-        f["list"] = sorted(u for u, h in live.items() if not started_today(h, now))
+    # Added to on every run: a drip from before today can get its seller matched late (lost state file).
+    f["list"] = sorted(set(f.get("list") or []) | {u for u, h in live.items() if not started_today(h, now)})
     usual = max(now, now.replace(hour=9, minute=50, second=0, microsecond=0))   # no date given = the usual send time
     due = {u: next_text(live[u]) or usual for u in f["list"] if u in live}
     ok, left, errors, good, protected = set(f["ok"]), [], 0, 0, set()
@@ -487,7 +557,7 @@ def full_pass(key: str, live: dict, act, dry_run: bool, cache: _Cache, stats: di
     stats["unchecked_ids"] += left
     if not dry_run:
         f["ok"] = sorted(ok)
-        if not left:
+        if not left and all(started_today([h], now) for h in cache.unmatched):
             f["result"] = "complete"
     LOG.info("full check before texting: %d of %d done", len(due) - len(left), len(due))
 
@@ -522,8 +592,13 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache, phase: bool = 
              "swapped": 0, "restarts": 0, "cached": 0, "deferred": 0, "search_failed": 0, "running": 0, "unchecked_ids": []}
     # The ordinary checks get at most half of a full-pass run, so they can't starve it.
     budget, gather = (BUDGET * 0.5, min(GATHER_BUDGET, BUDGET * 0.4)) if phase else (BUDGET, GATHER_BUDGET)
-    live = running_index(key)   # raises when unreadable: the run is red, never "nothing running"
+    live = running_index(key, cache, t0)   # raises when unreadable: the run is red, never "nothing running"
     stats["running"] = len(live)
+    stats["unmatched"] = len(cache.unmatched)
+    stats["unchecked_ids"] += ["drip " + h["uuid"] for h in cache.unmatched]
+    if cache.unmatched:
+        import pm_text_sender as pts
+        report_unmatched(cache, dry_run, _naive(pts.ct_now()))
     tuuids = tag_uuids(key, tags)
     if not tuuids:
         LOG.error("No guard tags resolved; NOTHING was checked.")
@@ -695,9 +770,9 @@ def _run(key: str, tags: list[str], dry_run: bool, cache: _Cache, phase: bool = 
     if phase:
         full_pass(key, {u: h for u, h in live.items() if u not in handled or dry_run}, act, dry_run, cache, stats, t0)
     stats["cached"] = cache.hits
-    if untagged_due() and time.time() - t0 < BUDGET:
+    if tuuids and untagged_due() and time.time() - t0 < BUDGET:
         try:
-            loose = untagged_running_drips(key, tags, live)
+            loose = untagged_running_drips(key, tuuids, live)
             stats["untagged_running"] = len(loose)
             if loose:
                 msg = (f":warning: Drip exit guard: {len(loose)} running drip(s) on records with none of the guarded tags "
@@ -847,7 +922,7 @@ def main() -> int:
         # Fail closed and visible (f5, 2026-12-11; GUARDFIRST, 2026-12-16): any check that did not run turns
         # the job red and names what was not checked. The next 5-minute run starts with those.
         LOG.error("guard INCOMPLETE: %s", {k: stats.get(k) for k in ("deferred", "unread", "search_failed", "no_tags",
-                                                                     "hold_unread", "untagged_unread", "full_left") if stats.get(k)})
+                                                                     "hold_unread", "untagged_unread", "full_left", "unmatched") if stats.get(k)})
         return 1
     return 1 if stats["failed"] else 0
 

@@ -25,7 +25,7 @@ def _wire(monkeypatch, searches, drips, removed, hold_fail=False):
             return searches.get("hold", [])
         return []
     monkeypatch.setattr(g, "search_records", search)
-    monkeypatch.setattr(g, "running_index", lambda key: {u: list(v) for u, v in drips.items() if v})
+    monkeypatch.setattr(g, "running_index", lambda key, *_a: {u: list(v) for u, v in drips.items() if v})
     monkeypatch.setattr(g, "remove_history", lambda key, h: removed.append(h) or True)
     import drip_swap
     monkeypatch.setattr(drip_swap, "swap_live", lambda: False)
@@ -61,16 +61,8 @@ def test_hold_search_failure_does_not_crash(monkeypatch):
 
 
 def test_untagged_running_drips_reports_only_unguarded(monkeypatch):
-    hist = {"results": [{"history_uuid": "1", "status": "running", "property": "pA"}, {"history_uuid": "2", "status": "running", "property": {"uuid": "pB"}},
-                        {"status": "completed", "property": "pC"}, {"history_uuid": "4", "status": "running", "property": "pA"}], "next": None}
-    det = {"pA": {"tags": ["Priority 1", "SMS Line A"]}, "pB": {"tags": [{"title": "Some New Cohort"}]}}
-
-    def get(key, path):
-        if "drip-campaign-history" in path:
-            return hist
-        return det[path.rstrip("/").split("/")[-1]]
-    monkeypatch.setattr(g, "_get", get)
-    assert g.untagged_running_drips("k", ["priority 1", "Obituary P1"]) == ["pB"]
+    monkeypatch.setattr(g, "search_records", lambda k, must, limit=200: [{"uuid": "pA"}] if must == {"any_tags": ["t-p1"]} else [])
+    assert g.untagged_running_drips("k", ["t-p1"], {"pA": [{}], "pB": [{}]}) == ["pB"]
 
 
 def test_untagged_due_hourly_and_overrides(monkeypatch):
@@ -150,7 +142,7 @@ def _fake_account(monkeypatch, records, drips, removed):
     monkeypatch.setattr(g, "_get", get)
     monkeypatch.setattr(g, "tag_uuids", lambda key, titles: ["t-p1"])
     monkeypatch.setattr(g, "search_records", search)
-    monkeypatch.setattr(g, "running_index", lambda key: {u: list(v) for u, v in drips.items() if v})
+    monkeypatch.setattr(g, "running_index", lambda key, *_a: {u: list(v) for u, v in drips.items() if v})
     monkeypatch.setattr(g, "remove_history", lambda key, h: removed.append(h) or True)
     import drip_swap
     monkeypatch.setattr(drip_swap, "swap_live", lambda: True)
@@ -256,19 +248,118 @@ def test_no_tags_and_unreadable_list_are_red(monkeypatch):
     _wire(monkeypatch, {}, {"r1": _drip("h1")}, []); monkeypatch.setattr(g, "tag_uuids", lambda k, t: [])
     monkeypatch.setattr(g, "search_records", lambda k, m, limit=200: [] if m.get("any_tags") else pytest.fail("unfiltered search"))
     assert _main(monkeypatch) == 1
-    def boom(k): raise RuntimeError("500")
+    def boom(k, *_a): raise RuntimeError("500")
     monkeypatch.setattr(g, "running_index", boom)
     with pytest.raises(RuntimeError): _main(monkeypatch)
 
 
+def list_row(n, line="A", status="running", started="2026-12-16T15:57:47.619686Z", due="2026-12-17T15:58:22.083801+00:00"):
+    """A row of GET /drip-campaign-history/ with the exact keys seen live 2026-12-16 (482 of 482 rows)."""
+    return {"uuid": f"h{n}", "drip_campaign": 101, "action": 202, "property": 900000000 + n, "status": status, "started_at": started,
+            "completed_at": None, "created": started, "updated": started,
+            "details": {"idx": 3, "log": [], "source": "sequence", "started_by": "sequence", "enqueued_at": None, "next_run_at": due,
+                        "event_extra_info": {"source": {"uuid": "s", "title": f"P1 Niche - Morning Texts Line {line} (on Prospecting) [1-1-3-1]"}}}}
+
+
+class LiveShape:
+    """DataSift as it really answers: the list gives a property number and no name; only by-property gives both ids."""
+    def __init__(self, mp, rows, owners, names=None, status=None):
+        self.rows, self.owners, self.reads, self.fail, self.removed, self.posted = rows, owners, [], set(), [], []
+        self.names, self.status, self.t = names or {}, status or {}, 1.8e9
+        self.searched = []
+        import drip_swap, pm_text_sender as pts
+        import datetime as dt
+        self.now = dt.datetime(2026, 12, 17, 8, 0)
+        mp.setattr(g, "_get", self.get); mp.setattr(g, "search_records", self.search); mp.setattr(g, "tag_uuids", lambda k, t: ["t-p1"])
+        mp.setattr(g, "remove_history", self.remove); mp.setattr(g.time, "time", lambda: self.t); mp.setattr(g, "BUDGET", 150)
+        mp.setattr(pts, "ct_now", lambda: self.now); mp.setattr(pts, "_slack", lambda m: self.posted.append(m) or True)
+        mp.setattr(pts, "property_logs", lambda a, u: []); mp.setattr(g, "_api", lambda k: None); mp.setattr(drip_swap, "swap_live", lambda: False)
+        mp.setenv("DRIP_GUARD_UNTAGGED", "never")
+
+    def det(self, u): return _record(u, ["t-p1"], [(PRIMARY, "CORRECT")], status=self.status.get(u, "prospecting"))
+
+    def get(self, k, path):
+        self.t += 1
+        if path.startswith("/api/internal/tag/"):
+            return {"results": [{"uuid": "t-p1", "title": "Priority 1"}, {"uuid": "t-a", "title": "SMS Line A"}, {"uuid": "t-b", "title": "SMS Line B"}]}
+        if "by-property" in path:
+            u = path.split("=")[-1]; self.reads.append(u)
+            if u in self.fail: raise RuntimeError("429")
+            return {"results": [{"history_uuid": r["uuid"], "name": self.names.get(r["uuid"], "P1 Niche - Morning Texts (5 day)"), "status": r["status"]}
+                                for r in self.rows if self.owners.get(r["uuid"]) == u]}
+        if "drip-campaign-history" in path:
+            off = int(path.split("offset=")[1]); return {"results": self.rows[off:off + 100], "next": "x" if off + 100 < len(self.rows) else None}
+        u = path.rstrip("/").split("/")[-1]
+        if u.isdigit(): raise RuntimeError("HTTP 404 Not found")
+        return self.det(u)
+
+    def search(self, k, must, limit=200):
+        self.searched.append(must); us = sorted(set(self.owners.values()))
+        if set(must["any_tags"]) & {"t-a", "t-b"}: return [{"uuid": u, "status": self.status.get(u, "prospecting")} for u in us]
+        if "must_not" in must: return [{"uuid": u, "status": self.status[u]} for u in us if self.status.get(u, "prospecting") != "prospecting"]
+        return []
+
+    def remove(self, k, h): self.removed.append(h); self.rows = [r for r in self.rows if r["uuid"] != h]; return True
+
+
+def test_live_list_shape_is_matched_once_and_remembered(monkeypatch, tmp_path):
+    """The list's property number 404s; e4bf87b would have checked nobody on live data (2026-12-16)."""
+    st = str(tmp_path / "s.json"); n = 150
+    L = LiveShape(monkeypatch, [list_row(i) for i in range(n)] + [list_row(900, status="completed")], {f"h{i}": f"u{i:04d}" for i in range(n)})
+    codes = []
+    for _ in range(9):
+        codes.append(_main(monkeypatch, "--state", st)); L.t += 300
+    assert codes[0] == 1 and codes[-1] == 0 and g.full_result(st, "2026-12-17") == "complete" and not L.removed and not L.posted
+    assert len(L.reads) == len(set(L.reads)) == n            # each seller's drips are read once, ever
+    assert ["t-a"] in [m["any_tags"] for m in L.searched] and not any("t-b" in m["any_tags"] for m in L.searched)   # only that line's sellers
+
+
+def test_followup_drip_keeps_running_because_its_name_is_known(monkeypatch, tmp_path):
+    L = LiveShape(monkeypatch, [list_row(1), list_row(2)], {"h1": "fu01", "h2": "p101"}, {"h1": "FU W - Line 0101"}, {"fu01": "Warm Lead", "p101": "Warm Lead"})
+    for _ in range(2): _main(monkeypatch, "--state", str(tmp_path / "s.json"))
+    assert L.removed == ["h2"]
+
+
+def test_drip_without_a_name_or_seller_is_unchecked_and_named(monkeypatch, tmp_path):
+    st = str(tmp_path / "s.json")
+    L = LiveShape(monkeypatch, [list_row(1), list_row(2)], {"h1": "u0001"}, {"h1": None})
+    for _ in range(3): assert _main(monkeypatch, "--state", st) == 1
+    assert not L.posted                                      # still trying
+    L.t += 3600; assert _main(monkeypatch, "--state", st) == 1
+    assert not L.removed and g.full_result(st, "2026-12-17") == "" and len(L.posted) == 1 and "h1" in L.posted[0] and "h2" in L.posted[0]
+
+
+def test_unmatched_drip_due_now_is_named_at_once(monkeypatch, tmp_path):
+    L = LiveShape(monkeypatch, [list_row(1, due="2026-12-17T14:10:00+00:00")], {})   # 08:10 Central
+    assert _main(monkeypatch, "--state", str(tmp_path / "s.json")) == 1 and len(L.posted) == 1 and not L.removed
+
+
+def test_new_drips_are_red_but_not_alerted_until_an_hour_of_tries(monkeypatch, tmp_path):
+    import datetime as dt
+    st = str(tmp_path / "s.json"); new = list_row(1, started="2026-12-17T16:00:00Z", due="2026-12-18T16:00:00Z")
+    L = LiveShape(monkeypatch, [new], {}); L.now = dt.datetime(2026, 12, 17, 10, 5)
+    assert _main(monkeypatch, "--state", st) == 1 and not L.posted
+    assert g.full_result(st, "2026-12-17") == "complete"     # started today: am-start checked it
+    L.now = dt.datetime(2026, 12, 17, 11, 6); L.t += 3600
+    assert _main(monkeypatch, "--state", st) == 1 and len(L.posted) == 1
+
+
+def test_matching_stops_when_reads_are_refused_and_reads_new_sellers_first(monkeypatch, tmp_path):
+    us = {f"h{i}": f"u{i:04d}" for i in range(20)}
+    L = LiveShape(monkeypatch, [list_row(i) for i in range(20)], us); L.fail = set(us.values())
+    assert _main(monkeypatch, "--state", str(tmp_path / "s.json")) == 1 and len(L.reads) == g.READ_OUTAGE + 1 and not L.removed
+    c = g._Cache(None); c.walk = {"u0000": L.t + 1}; L.fail = set(); L.reads = []
+    g.running_index("k", c, L.t); assert L.reads[-1] == "u0000" and not c.unmatched
+
+
 def test_list_is_read_to_the_end_or_raises(monkeypatch):
-    pages = {0: {"results": [{"history_uuid": "a", "status": "running", "property": "p1"}], "next": "x"},
-             100: {"results": [{"history_uuid": "b", "status": "running", "property": {"uuid": "p2"}},
-                               {"history_uuid": "c", "status": "completed", "property": "p3"}], "next": None}}
+    pages = {0: {"results": [list_row(1)], "next": "x"}, 100: {"results": [list_row(2), list_row(3, status="completed")], "next": None}}
     monkeypatch.setattr(g, "_get", lambda k, path: pages[int(path.split("offset=")[1])])
-    assert sorted(g.running_index("k")) == ["p1", "p2"]
-    monkeypatch.setattr(g, "_get", lambda k, path: {"detail": "error"})
-    with pytest.raises(KeyError): g.running_index("k")
+    assert [h["uuid"] for h in g.running_rows("k")] == ["h1", "h2"]
+    for bad in ({"detail": "error"}, {"results": [{"history_uuid": "h1", "status": "running"}], "next": None}):
+        monkeypatch.setattr(g, "_get", lambda k, path, bad=bad: bad)
+        with pytest.raises(KeyError): g.running_index("k", g._Cache(None), 0)
+
 
 
 class Full:
@@ -288,7 +379,7 @@ class Full:
                 if u in self.bad: raise RuntimeError("429")
             return get(k, path)
         mp.setattr(g, "_get", slow); mp.setattr(g.time, "time", lambda: self.t); mp.setattr(g, "BUDGET", 150); mp.setattr(g, "GATHER_BUDGET", 90)
-        mp.setattr(g, "running_index", lambda k: {u: list(v) for u, v in self.live.items()})
+        mp.setattr(g, "running_index", lambda k, *_a: {u: list(v) for u, v in self.live.items()})
         def rm(k, h):
             if h in self.stuck: return False
             self.removed.append(h); self.live.pop(h[2:], None); return True
@@ -416,7 +507,7 @@ def test_failed_search_is_red_but_the_full_pass_still_covers_everyone(monkeypatc
 
 def test_unreadable_datasift_alerts_a_person_once_and_dry_run_changes_nothing(monkeypatch, tmp_path):
     f = Full(monkeypatch, tmp_path, {"a": ok("a")}, at=(9, 40)); good = g.running_index
-    def boom(k): raise RuntimeError("500")
+    def boom(k, *_a): raise RuntimeError("500")
     monkeypatch.setattr(g, "running_index", boom)
     for _ in range(2):
         with pytest.raises(RuntimeError): f.run()
