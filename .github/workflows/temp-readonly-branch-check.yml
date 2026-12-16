@@ -1,0 +1,41 @@
+# TEMPORARY, READ-ONLY. NOT the morning start. Delete this file and .github/temp_readonly_check.py before any merge.
+# Runs the am-start code from this one branch on a bare machine (no packages installed, like the real job).
+# It cannot start, tag, note or text anyone: temp_readonly_check.py blocks every DataSift write.
+name: TEMP read-only branch check (does not start sellers)
+
+on:
+  push:
+    branches: [responder-checkpoint-2026-12-16]
+    paths: [.github/workflows/temp-readonly-branch-check.yml]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONPATH: .github/log_privacy
+
+jobs:
+  temp-readonly-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Modules load and the missing-check alert works (no key, no network)
+        run: python .github/temp_readonly_check.py alert
+      - name: Morning-start plan, reads only
+        env:
+          REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
+        run: python .github/temp_readonly_check.py plan
+      - name: Drip guard speed, dry run, reads only
+        if: always()
+        env:
+          REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
+          DRIP_GUARD_TAGS: "Priority 1,Legacy Reopen Texts 2026-11-16,Legacy Reopen Texts 2026-11-23,Obituary P1,NATL Cohort"
+          DRIP_GUARD_BUDGET_S: "150"
+          DRIP_GUARD_UNTAGGED: never
+        run: |
+          pip install -q requests
+          python .github/temp_readonly_check.py guard
