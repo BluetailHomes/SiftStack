@@ -1177,14 +1177,14 @@ def _in_window(spec: str) -> bool:
     return mins(a) <= now.hour * 60 + now.minute < mins(b)
 
 
-HELD = ("the report was held: it matched no DataSift activity by the caller that day. That is a data gap "
-        "or a day off, not a performance result")
+HELD = ("the report was held: it matched no activity or no dials by the caller that day. That is a data gap "
+        "or a day without dialing, not a performance result")
 
 
 def run_audit(args) -> int:
     """7:15 PM caller audit. Writes audit_posted_<day>.json (read by the next-morning
     audit-check) and exits 1 when the report could not be posted, so the workflow alert fires.
-    When nothing the caller did was matched, nothing is posted: zeros would read as a performance
+    When no caller activity, or no outbound dial, was matched, nothing is posted: zeros would read as a performance
     result (2026-12-15: 0 dials posted for a full working day). The marker says held instead."""
     if not args.day and no_text_day(ct_now().date()):
         print(f"Today is a no-text day ({no_text_day(ct_now().date())}); no audit.")
@@ -1209,7 +1209,8 @@ def run_audit(args) -> int:
     models = load_day(api, day, CALLER_EMAIL, stats)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     marker = STATE_DIR / f"audit_posted_{day}.json"
-    if not any(m["actions"] for m in models):
+    dials = any(c["by"] == CALLER_EMAIL and c["dir"] == "outbound" for m in models for c in m["calls"])
+    if not dials or not any(m["actions"] for m in models):
         print(f"Audit {day}: {HELD}. Nothing posted. Records: {stats}")
         marker.write_text(json.dumps({"day": day, "posted": False, "held": True,
                                       "at": ct_now().isoformat(timespec="minutes"), "stats": stats}), encoding="utf-8")

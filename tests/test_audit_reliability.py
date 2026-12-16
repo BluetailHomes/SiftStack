@@ -172,9 +172,16 @@ def test_run_audit_failed_post_marks_not_posted_and_exits_1(tmp_path):
     assert rc == 1 and marker["posted"] is False
 
 
-def test_run_audit_holds_when_no_caller_activity_matched(tmp_path, capsys):
+def test_run_audit_holds_when_no_activity_or_no_dials_matched(tmp_path, capsys):
     # 2026-12-15: the caller worked all day, the audit matched nothing and posted 0/150 dials.
-    for models in ([], [_model("a", [])]):
+    # A matched note, an inbound call or someone else's dial is not a dial by the caller (e8, 12-15).
+    note = _model("note", [])
+    note["actions"] = [_c("x", OWNER_A, 5)["ct"]]
+    inbound = _model("in", [{**_c("x2", OWNER_A, 6), "dir": "inbound"}])
+    other = _model("other", [{**_c("x3", OWNER_A, 7), "by": "someone@example.com"}])
+    no_action = _model("dial", [_c("x4", OWNER_A, 8)])
+    no_action["actions"] = []
+    for models in ([], [_model("a", [])], [note], [inbound], [note, other], [no_action]):
         rc, marker, seen, slack = _run_audit(tmp_path, models=models)
         assert rc == 0 and not slack.called and seen == {}      # nothing posted, KPI never built
         assert marker["posted"] is False and marker["held"] is True
@@ -183,10 +190,8 @@ def test_run_audit_holds_when_no_caller_activity_matched(tmp_path, capsys):
         assert "held" in out and "Dials" not in out and "KPI" not in out
 
 
-def test_run_audit_posts_when_only_a_note_matched(tmp_path):
-    m = _model("a", [])
-    m["actions"] = [_c("x", OWNER_A, 5)["ct"]]
-    rc, marker, _, slack = _run_audit(tmp_path, models=[m])
+def test_run_audit_posts_when_one_dial_matched(tmp_path):
+    rc, marker, _, slack = _run_audit(tmp_path, models=[_model("a", [_c("x", OWNER_A, 5)])])
     assert rc == 0 and slack.called and marker["posted"] is True and "held" not in marker
 
 
