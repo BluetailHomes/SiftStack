@@ -181,14 +181,15 @@ jobs:
           if [ "${{ inputs.gate }}" = "true" ]; then ARGS="$ARGS --only-between 16:15-17:00"; fi
           echo "python src/pm_text_sender.py $ARGS"
           python src/pm_text_sender.py $ARGS
-      - name: Extra-number confirmation texts (dry run unless EXTRA_TEXTS_LIVE is "true")
+      - name: Extra-number confirmation texts (only while EXTRA_TEXTS_LIVE is "true")
         timeout-minutes: 15
         env:
           REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
           SMRTPHONE_API_TOKEN: ${{ secrets.SMRTPHONE_API_TOKEN }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           LIVE: ${{ vars.EXTRA_TEXTS_LIVE }}
-        if: always() && steps.guard.outputs.skip != 'true' && inputs.day == ''
+        # Skipped while the switch is off (12-16): the dry run read DataSift for 15 min, timed out every weekday and slowed other jobs.
+        if: always() && steps.guard.outputs.skip != 'true' && inputs.day == '' && vars.EXTRA_TEXTS_LIVE == 'true'
         run: |
           ARGS="extra-texts --slack"
           if [ "$LIVE" = "true" ]; then ARGS="$ARGS --send"; fi
