@@ -236,7 +236,7 @@ def test_records_without_a_drip_cost_nothing(monkeypatch):
 
 def test_deferral_is_red_and_every_record_is_reached(monkeypatch, tmp_path):
     clock = [1.8e9]; checked = _many(monkeypatch, 400, 400, 2, clock); st = str(tmp_path / "s.json"); codes = []
-    monkeypatch.setattr(g, "full_phase", lambda c, now=None: "")
+    monkeypatch.setattr(g, "full_phase", lambda c, now=None: False)
     for i in range(10):
         clock[0] = 1.8e9 + i * 300; codes.append(_main(monkeypatch, "--state", st))
     assert set(codes) == {1} and len(set(checked)) == 400   # was 262 of 400 never checked in 16 hours
@@ -278,7 +278,7 @@ class Full:
         import pm_text_sender as pts
         self.removed, self.posted, self.reads, self.bad, self.stuck, self.tagged = [], [], [], set(), set(), []
         self.t, self.st, self.mp = 1.8e9, str(tmp / "s.json"), mp
-        self.now = dt.datetime(2026, 12, 17, *at); self.live = {u: _drip("h-" + u) for u in recs}
+        self.now = dt.datetime(2026, 12, 17, *at); self.recs = recs; self.live = {u: self.drip(u) for u in recs}
         _fake_account(mp, list(recs.values()), self.live, self.removed)
         get = g._get
         def slow(k, path):
@@ -297,6 +297,11 @@ class Full:
         api = type("A", (), {"call": lambda s, path, *a: self.tagged.append((path, *a)) or {"results": []}})()
         mp.setattr(g, "_api", lambda k: api)
         import drip_swap; mp.setattr(drip_swap, "swap_live", lambda: False)
+
+    def drip(self, u, due="09:50", started="2026-12-16 15:50:00", name="P1 Niche - Morning Texts"):
+        h, m = map(int, due.split(":"))   # Central -> UTC (+6 in December)
+        return [{"history_uuid": "h-" + u, "name": name, "status": "running", "started_at": started,
+                 "details": {"next_run_at": f"2026-12-17T{h + 6:02d}:{m:02d}:00Z"}}]
 
     def run(self, minutes=5):
         import datetime as dt
@@ -327,19 +332,72 @@ def test_full_pass_finds_protections_the_searches_miss(monkeypatch, tmp_path):
     assert {"h-dnc1", "h-hold", "h-wrg1", "h-wrg2"} <= gone and not {"h-good", "h-stat"} & gone
 
 
-def test_cutoff_removes_tags_and_names_the_unchecked_only(monkeypatch, tmp_path):
-    f = Full(monkeypatch, tmp_path, {u: ok(u) for u in ("a0000001", "b0000002", "c0000003")}, at=(8, 45)); f.bad = {"b0000002"}
-    assert f.run() == 1 and not f.removed and not f.posted          # 08:45: not yet
-    assert f.run() == 0 and f.removed == ["h-b0000002"]             # 08:50
-    assert len(f.posted) == 1 and "b0000002" in f.posted[0] and "a0000001" not in f.posted[0]
-    assert ("/api/internal/property/b0000002/", "PATCH", {"tags": [g.CUTOFF_TAG]}) in f.tagged and f.result == "cutoff"
-    assert f.run() == 0 and len(f.posted) == 1
+IDS = ("a0000001", "b0000002", "c0000003")
 
 
-def test_cutoff_removal_that_fails_is_named_stays_red_and_retries(monkeypatch, tmp_path):
-    f = Full(monkeypatch, tmp_path, {u: ok(u) for u in ("a0000001", "b0000002")}, at=(8, 50)); f.bad, f.stuck = {"b0000002"}, {"h-b0000002"}
-    assert [f.run(), f.run()] == [1, 1] and f.result == "" and len(f.posted) == 1 and "STILL ON" in f.posted[0]
-    f.stuck = set(); assert f.run() == 0 and f.result == "cutoff"
+def test_unchecked_seller_leaves_only_when_the_next_text_cannot_wait(monkeypatch, tmp_path):
+    f = Full(monkeypatch, tmp_path, {u: ok(u) for u in IDS}, at=(8, 50)); f.bad = {"b0000002", "c0000003"}
+    f.live["c0000003"] = f.drip("c0000003", due="16:00")
+    while f.now.hour == 8 or f.now.minute < 35: assert f.run() == 1
+    assert not f.removed and not f.posted                                # 08:50 to 09:30: still time to check them
+    assert f.run() == 1 and f.removed == ["h-b0000002"]                  # 09:35: text due 09:50
+    assert len(f.posted) == 1 and "b0000002" in f.posted[0] and "c0000003" not in f.posted[0]
+    assert ("/api/internal/property/b0000002/", "PATCH", {"tags": [g.CUTOFF_TAG]}) in f.tagged and f.result == ""
+    f.bad = set(); assert f.run() == 0 and f.result == "complete" and f.removed == ["h-b0000002"]
+
+
+def test_soonest_next_text_is_checked_first(monkeypatch, tmp_path):
+    f = Full(monkeypatch, tmp_path, {u: ok(u) for u in IDS}); f.live["c0000003"] = f.drip("c0000003", due="09:00")
+    f.run(); assert f.reads[0] == "c0000003"
+
+
+def test_daily_cap_then_a_person_gets_the_rest_once(monkeypatch, tmp_path):
+    f = Full(monkeypatch, tmp_path, {f"u{i:07d}": ok(f"u{i:07d}") for i in range(400)}, at=(9, 40)); monkeypatch.setattr(g, "BUDGET", 20)
+    assert f.run(1) == 1 and len(f.removed) == 10
+    named = [m for m in f.posted if "STILL ON" in m]
+    assert len(named) == 1 and "daily limit of 10" in named[0]
+    f.run(1); assert len(f.removed) == 10 and len(f.posted) == 2          # no repeat alerts
+
+
+def test_refused_reads_remove_nobody_and_alert(monkeypatch, tmp_path):
+    f = Full(monkeypatch, tmp_path, {f"u{i:07d}": ok(f"u{i:07d}") for i in range(30)}, at=(9, 40)); f.bad = set(f.recs)
+    assert f.run() == 1 and not f.removed and len(f.posted) == 1 and "refusing reads" in f.posted[0]
+
+
+def test_slow_ordinary_checks_cannot_starve_the_full_pass(monkeypatch, tmp_path):
+    recs = {f"u{i:03d}": ok(f"u{i:03d}", phones=[(PRIMARY, "CORRECT"), (SECOND, "DNC")]) for i in range(130)}
+    f = Full(monkeypatch, tmp_path, recs)
+    def slow(k, u): f.t += 5; return None
+    monkeypatch.setattr(g, "phone_stop_reason", slow); monkeypatch.setattr(g, "protection_reason", lambda k, d: None)
+    for _ in range(10): f.run()
+    assert f.result == "complete" and not f.removed and not f.posted
+
+
+def test_sellers_started_today_are_never_cut(monkeypatch, tmp_path):
+    f = Full(monkeypatch, tmp_path, {u: ok(u) for u in IDS}, at=(9, 0)); f.bad = {"a0000001"}; f.run()
+    for i in range(100):
+        u = f"n{i:07d}"; f.recs[u] = ok(u); f.live[u] = f.drip(u, due="09:55", started="2026-12-17 15:50:00")
+    f.now = f.now.replace(hour=9, minute=55); f.bad |= set(f.recs)
+    for _ in range(3): f.run()
+    assert f.removed == ["h-a0000001"]
+    g2 = Full(monkeypatch, tmp_path / "lost", {"n1": ok("n1")}, at=(9, 55)); (tmp_path / "lost").mkdir()   # first run after am-start
+    g2.live["n1"] = g2.drip("n1", due="09:55", started="2026-12-17 15:50:00"); g2.bad = {"n1"}
+    assert g2.run() == 0 and not g2.removed
+
+
+@pytest.mark.parametrize("status", ["Warm Lead", "Cold Lead"])
+@pytest.mark.parametrize("what", ["dnc", "opt_out", "hold", "wrong primary"])
+@pytest.mark.parametrize("hour", [8, 20])   # in the full pass, and in an ordinary run
+def test_status_never_hides_a_protection_on_a_follow_up_drip(monkeypatch, tmp_path, status, what, hour):
+    kw = {"dnc": {"dnc": 1}, "opt_out": {"opt_out": 1}, "hold": {"tags": ["t-p1", "t-h1", "HOLD Recovery 2026-12"]},
+          "wrong primary": {"phones": [(PRIMARY, "WRONG")]}}[what]
+    f = Full(monkeypatch, tmp_path, {"w": ok("w", status=status, **kw), "fine": ok("fine", status=status)}, at=(hour, 0))
+    for u in ("w", "fine"): f.live[u] = f.drip(u, name="FU Warm")
+    import drip_swap
+    monkeypatch.setattr(drip_swap, "swap_live", lambda: True)
+    monkeypatch.setattr(drip_swap, "handle", lambda *a, **k: pytest.fail("primary must not be swapped here"))
+    monkeypatch.setattr(g, "hold_tag_uuids", lambda k: ["t-h1"]); f.run()
+    assert f.removed == ([] if what == "wrong primary" and hour == 20 else ["h-w"])   # ordinary runs: Prospecting only
 
 
 def test_protected_seller_whose_removal_fails_is_named(monkeypatch, tmp_path):
@@ -355,7 +413,7 @@ def test_failed_search_is_red_but_the_full_pass_still_covers_everyone(monkeypatc
 
 
 def test_unreadable_datasift_alerts_a_person_once_and_dry_run_changes_nothing(monkeypatch, tmp_path):
-    f = Full(monkeypatch, tmp_path, {"a": ok("a")}, at=(8, 50)); good = g.running_index
+    f = Full(monkeypatch, tmp_path, {"a": ok("a")}, at=(9, 40)); good = g.running_index
     def boom(k): raise RuntimeError("500")
     monkeypatch.setattr(g, "running_index", boom)
     for _ in range(2):
@@ -368,5 +426,14 @@ def test_unreadable_datasift_alerts_a_person_once_and_dry_run_changes_nothing(mo
 def test_full_phase_times(tmp_path):
     import datetime as dt
     c = g._Cache(str(tmp_path / "s.json")); at = lambda d, h, m: g.full_phase(c, dt.datetime(2026, 12, d, h, m))  # noqa: E731
-    assert [at(17, 7, 59), at(17, 8, 0), at(17, 8, 50), at(17, 13, 0), at(17, 19, 0), at(19, 8, 5)] == ["", "check", "cutoff", "cutoff", "", ""]
-    assert g.full_phase(g._Cache(None), dt.datetime(2026, 12, 17, 8, 5)) == ""
+    assert [at(17, 7, 59), at(17, 8, 0), at(17, 13, 0), at(17, 19, 0), at(19, 8, 5)] == [False, True, True, False, False]
+    assert not g.full_phase(g._Cache(None), dt.datetime(2026, 12, 17, 8, 5))
+
+
+def test_no_next_text_date_means_the_usual_send_time(monkeypatch, tmp_path):
+    f = Full(monkeypatch, tmp_path, {f"u{i:07d}": ok(f"u{i:07d}") for i in range(130)})
+    for u in f.live: f.live[u] = _drip("h-" + u)                          # no details at all
+    for _ in range(4): f.run()
+    assert f.result == "complete" and not f.removed and not f.posted
+    f = Full(monkeypatch, tmp_path, {"x": ok("x")}, at=(9, 40)); f.st += "2"; f.live["x"] = _drip("h-x"); f.bad = {"x"}
+    f.run(); assert f.removed == ["h-x"]
