@@ -432,7 +432,7 @@ def full_pass(key: str, live: dict, act, dry_run: bool, cache: _Cache, stats: di
         f["list"] = sorted(u for u, h in live.items() if not started_today(h, now))
     usual = max(now, now.replace(hour=9, minute=50, second=0, microsecond=0))   # no date given = the usual send time
     due = {u: next_text(live[u]) or usual for u in f["list"] if u in live}
-    ok, left, errors, protected = set(f["ok"]), [], 0, set()
+    ok, left, errors, good, protected = set(f["ok"]), [], 0, 0, set()
     for pu in sorted((u for u in due if u not in ok), key=lambda u: (due[u], u)):
         if time.time() - t0 > BUDGET:
             left.append(pu)
@@ -446,6 +446,7 @@ def full_pass(key: str, live: dict, act, dry_run: bool, cache: _Cache, stats: di
             errors += 1
             left.append(pu)
             continue
+        good += 1
         if why:
             st = det.get("status")
             if not act({"uuid": pu, "status": st.get("title") if isinstance(st, dict) else st, "_reason": why, "_det": det}):
@@ -454,7 +455,10 @@ def full_pass(key: str, live: dict, act, dry_run: bool, cache: _Cache, stats: di
                 continue
         ok.add(pu)
     urgent = [u for u in left if u not in protected and due[u] <= now + dt.timedelta(minutes=NEXT_RUN_MIN)]
-    room = 0 if errors > READ_OUTAGE or dry_run else max(0, CUTOFF_CAP - len(f["cut"]))
+    # One refused read can use up the run (Sift.call retries a 429 up to 12 times), so few failures can still be an
+    # outage: also when at least as many reads failed as worked (f5, 2026-12-16).
+    outage = errors > READ_OUTAGE or 0 < errors >= good
+    room = 0 if outage or dry_run else max(0, CUTOFF_CAP - len(f["cut"]))
     off = []
     for pu in urgent[:room]:
         if not all([remove_history(key, h["history_uuid"]) for h in live[pu]]):
@@ -473,7 +477,7 @@ def full_pass(key: str, live: dict, act, dry_run: bool, cache: _Cache, stats: di
                    "followed up by hand: " + ", ".join(u[:8] for u in off), dry_run)
     still = [u for u in urgent if u not in off and u not in f["named"]]
     if still and not dry_run:
-        why = ("DataSift is refusing reads, so nobody was removed" if errors > READ_OUTAGE
+        why = ("DataSift is refusing reads, so nobody was removed" if outage
                else f"the daily limit of {CUTOFF_CAP} removals is used up" if len(f["cut"]) >= CUTOFF_CAP else "the removal failed")
         _post_once(cache, "still:" + still[0], f":rotating_light: Drip guard: {len(still)} seller(s) are STILL ON their texts without today's "
                    f"protection check ({why}) and the next text is due now. Check them by hand: " + ", ".join(u[:8] for u in still), dry_run)

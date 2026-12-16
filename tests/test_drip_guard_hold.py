@@ -336,14 +336,16 @@ IDS = ("a0000001", "b0000002", "c0000003")
 
 
 def test_unchecked_seller_leaves_only_when_the_next_text_cannot_wait(monkeypatch, tmp_path):
-    f = Full(monkeypatch, tmp_path, {u: ok(u) for u in IDS}, at=(8, 50)); f.bad = {"b0000002", "c0000003"}
-    f.live["c0000003"] = f.drip("c0000003", due="16:00")
-    while f.now.hour == 8 or f.now.minute < 35: assert f.run() == 1
-    assert not f.removed and not f.posted                                # 08:50 to 09:30: still time to check them
-    assert f.run() == 1 and f.removed == ["h-b0000002"]                  # 09:35: text due 09:50
+    f = Full(monkeypatch, tmp_path, {u: ok(u) for u in (*IDS, "a0000000")}, at=(9, 25)); monkeypatch.setattr(g, "BUDGET", 1)   # one read a run
+    f.live["b0000002"] = f.drip("b0000002", due="09:51"); f.live["c0000003"] = f.drip("c0000003", due="16:00")
+    f.live["a0000000"] = f.drip("a0000000", due="09:49")
+    assert f.run() == 1 and not f.removed and not f.posted               # 09:25: still time to check them
+    f.run(); assert f.reads == ["a0000000", "a0000001"]
+    f.now = f.now.replace(minute=40); monkeypatch.setattr(g, "BUDGET", -1)
+    assert f.run() == 1 and f.removed == ["h-b0000002"]                  # text due 09:51, out of time
     assert len(f.posted) == 1 and "b0000002" in f.posted[0] and "c0000003" not in f.posted[0]
     assert ("/api/internal/property/b0000002/", "PATCH", {"tags": [g.CUTOFF_TAG]}) in f.tagged and f.result == ""
-    f.bad = set(); assert f.run() == 0 and f.result == "complete" and f.removed == ["h-b0000002"]
+    monkeypatch.setattr(g, "BUDGET", 150); assert f.run() == 0 and f.result == "complete" and f.removed == ["h-b0000002"]
 
 
 def test_soonest_next_text_is_checked_first(monkeypatch, tmp_path):
@@ -379,7 +381,7 @@ def test_sellers_started_today_are_never_cut(monkeypatch, tmp_path):
         u = f"n{i:07d}"; f.recs[u] = ok(u); f.live[u] = f.drip(u, due="09:55", started="2026-12-17 15:50:00")
     f.now = f.now.replace(hour=9, minute=55); f.bad |= set(f.recs)
     for _ in range(3): f.run()
-    assert f.removed == ["h-a0000001"]
+    assert not f.removed and len(f.posted) == 1 and "a0000001" in f.posted[0]   # the one stuck record only, as an alert
     g2 = Full(monkeypatch, tmp_path / "lost", {"n1": ok("n1")}, at=(9, 55)); (tmp_path / "lost").mkdir()   # first run after am-start
     g2.live["n1"] = g2.drip("n1", due="09:55", started="2026-12-17 15:50:00"); g2.bad = {"n1"}
     assert g2.run() == 0 and not g2.removed
@@ -435,5 +437,21 @@ def test_no_next_text_date_means_the_usual_send_time(monkeypatch, tmp_path):
     for u in f.live: f.live[u] = _drip("h-" + u)                          # no details at all
     for _ in range(4): f.run()
     assert f.result == "complete" and not f.removed and not f.posted
-    f = Full(monkeypatch, tmp_path, {"x": ok("x")}, at=(9, 40)); f.st += "2"; f.live["x"] = _drip("h-x"); f.bad = {"x"}
+    f = Full(monkeypatch, tmp_path, {"x": ok("x")}, at=(9, 40)); f.st += "2"; f.live["x"] = _drip("h-x"); monkeypatch.setattr(g, "BUDGET", -1)
     f.run(); assert f.removed == ["h-x"]
+
+
+@pytest.mark.parametrize("cost", [80, 200])
+def test_slow_refusals_count_as_an_outage(monkeypatch, tmp_path, cost):
+    """Sift.call retries a 429 for minutes, so a run sees only 1-3 failures before its time is up."""
+    f = Full(monkeypatch, tmp_path, {f"u{i:07d}": ok(f"u{i:07d}") for i in range(130)}, at=(9, 40))
+    def refused(k, path):
+        if "/property/" in path: f.t += cost; raise RuntimeError("429")
+        return {"results": FAKE_TAGS}
+    monkeypatch.setattr(g, "_get", refused)
+    assert f.run() == 1 and not f.removed and len(f.posted) == 1 and "refusing reads" in f.posted[0]
+
+
+def test_a_few_failures_among_many_good_reads_is_not_an_outage(monkeypatch, tmp_path):
+    f = Full(monkeypatch, tmp_path, {f"u{i:07d}": ok(f"u{i:07d}") for i in range(30)}, at=(9, 40)); f.bad = {"u0000003"}
+    assert f.run() == 0 and f.removed == ["h-u0000003"] and "STILL ON" not in "".join(f.posted)
