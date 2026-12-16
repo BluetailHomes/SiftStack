@@ -1177,9 +1177,15 @@ def _in_window(spec: str) -> bool:
     return mins(a) <= now.hour * 60 + now.minute < mins(b)
 
 
+HELD = ("the report was held: it matched no outbound calls by the caller that day. That is a data gap "
+        "or a day off, not a performance result")
+
+
 def run_audit(args) -> int:
     """7:15 PM caller audit. Writes audit_posted_<day>.json (read by the next-morning
-    audit-check) and exits 1 when the report could not be posted, so the workflow alert fires."""
+    audit-check) and exits 1 when the report could not be posted, so the workflow alert fires.
+    When no outbound call by the caller was matched (a day with no actions at all has none either),
+    nothing is posted: zeros would read as a performance result (2026-12-15: 0 dials posted for a full working day). The marker says held instead."""
     if not args.day and no_text_day(ct_now().date()):
         print(f"Today is a no-text day ({no_text_day(ct_now().date())}); no audit.")
         return 0
@@ -1201,6 +1207,14 @@ def run_audit(args) -> int:
         stats["errors"] += 1
         legacy = None
     models = load_day(api, day, CALLER_EMAIL, stats)
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    marker = STATE_DIR / f"audit_posted_{day}.json"
+    dials = any(c["by"] == CALLER_EMAIL and c["dir"] == "outbound" for m in models for c in m["calls"])
+    if not dials:
+        print(f"Audit {day}: {HELD}. Nothing posted. Records: {stats}")
+        marker.write_text(json.dumps({"day": day, "posted": False, "held": True,
+                                      "at": ct_now().isoformat(timespec="minutes"), "stats": stats}), encoding="utf-8")
+        return 0
     report = build_audit(models, day, CALLER_EMAIL, legacy)
     try:
         import kpi_scorecard
@@ -1208,10 +1222,9 @@ def run_audit(args) -> int:
     except Exception as e:
         report += f"\n(KPI scorecard failed: {e})"
     print(report)
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
     (STATE_DIR / f"audit_{day}.md").write_text(report, encoding="utf-8")
     posted = _slack(report) if args.slack else False
-    (STATE_DIR / f"audit_posted_{day}.json").write_text(json.dumps(
+    marker.write_text(json.dumps(
         {"day": day, "posted": posted, "at": ct_now().isoformat(timespec="minutes"), "stats": stats}), encoding="utf-8")
     return 1 if args.slack and not posted else 0
 
@@ -1228,13 +1241,18 @@ def audit_marker_problem(folder: Path, day: str) -> str | None:
     hits = sorted(folder.rglob(f"audit_posted_{day}.json")) if folder.exists() else []
     if not hits:
         return "no audit run left a marker (it did not run, skipped its window, failed or timed out)"
+    held = failed = False
     for h in hits:
         try:
-            if json.loads(h.read_text(encoding="utf-8")).get("posted") is True:
-                return None
+            got = json.loads(h.read_text(encoding="utf-8"))
         except ValueError:
             continue
-    return "the audit ran but its report was not posted to Slack"
+        if got.get("posted") is True:
+            return None
+        held = held or got.get("held") is True
+        failed = failed or got.get("held") is not True
+    # A run that had a report but could not post it is worth re-running, so it outranks a held one.
+    return HELD if held and not failed else "the audit ran but its report was not posted to Slack"
 
 
 def run_audit_check(args) -> int:
@@ -1246,7 +1264,9 @@ def run_audit_check(args) -> int:
     if not problem:
         print(f"Audit for {day} completed and posted.")
         return 0
-    text = f":warning: End-of-day audit for {day} is missing: {problem}. Re-run it from Actions (mode audit, day {day})."
+    text = f":warning: End-of-day audit for {day} is missing: {problem}."
+    if problem != HELD:
+        text += f" Re-run it from Actions (mode audit, day {day})."
     print(text)
     if args.slack:
         _slack(text)

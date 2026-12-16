@@ -131,7 +131,7 @@ def _audit_args(**kw):
     return Namespace(**{"only_between": None, "day": DAY, "slack": True, "alert_skip": False, **kw})
 
 
-def _run_audit(tmp_path, posted=True, legacy_fails=False, **kw):
+def _run_audit(tmp_path, posted=True, legacy_fails=False, models=None, **kw):
     seen = {}
 
     def fake_daily_lines(models, caller, day=None, stats=None, today=None):
@@ -141,7 +141,7 @@ def _run_audit(tmp_path, posted=True, legacy_fails=False, **kw):
     def fake_load_day(api, day, caller, stats=None):
         stats["selected"] += 3
         stats["skipped"] += 1
-        return []
+        return [_model("a", [_c("x1", OWNER_A, 5)])] if models is None else models
 
     def fake_legacy(api, day):
         if legacy_fails:
@@ -170,6 +170,45 @@ def test_run_audit_passes_day_and_stats_to_kpi(tmp_path):
 def test_run_audit_failed_post_marks_not_posted_and_exits_1(tmp_path):
     rc, marker, _, _ = _run_audit(tmp_path, posted=False)
     assert rc == 1 and marker["posted"] is False
+
+
+def test_run_audit_holds_when_no_outbound_calls_matched(tmp_path, capsys):
+    # 2026-12-15: the caller worked all day, the audit matched nothing and posted 0/150 dials.
+    # A matched note, an inbound call or someone else's dial is not a dial by the caller (e8, 12-15).
+    note = _model("note", [])
+    note["actions"] = [_c("x", OWNER_A, 5)["ct"]]
+    inbound = _model("in", [{**_c("x2", OWNER_A, 6), "dir": "inbound"}])
+    other = _model("other", [{**_c("x3", OWNER_A, 7), "by": "someone@example.com"}])
+    text = _model("text", [])
+    text["sms_out"] = [{"ct": note["actions"][0], "from": LINE, "to": OWNER_A, "manual": True, "by": CALLER}]
+    text["actions"] = list(note["actions"])
+    for models in ([], [_model("a", [])], [note], [inbound], [text], [note, other]):
+        rc, marker, seen, slack = _run_audit(tmp_path, models=models)
+        assert rc == 0 and not slack.called and seen == {}      # nothing posted, KPI never built
+        assert marker["posted"] is False and marker["held"] is True
+        assert marker["stats"]["selected"] == 3
+        out = capsys.readouterr().out
+        assert "held" in out and "Dials" not in out and "KPI" not in out
+
+
+def test_run_audit_posts_when_one_dial_matched(tmp_path):
+    rc, marker, _, slack = _run_audit(tmp_path, models=[_model("a", [_c("x", OWNER_A, 5)])])
+    assert rc == 0 and slack.called and marker["posted"] is True and "held" not in marker
+
+
+def test_audit_check_reports_a_held_audit_as_a_data_gap(tmp_path):
+    f = tmp_path / f"audit_posted_{DAY}.json"
+    f.write_text(json.dumps({"day": DAY, "posted": False, "held": True}))
+    with patch.object(pts, "_slack") as slack:
+        assert pts.run_audit_check(Namespace(day=DAY, markers=str(tmp_path), slack=True)) == 1
+    text = slack.call_args[0][0]
+    assert "not a performance result" in text and "Re-run" not in text
+    (tmp_path / "failed").mkdir()                               # a failed post keeps the re-run advice
+    (tmp_path / "failed" / f.name).write_text(json.dumps({"day": DAY, "posted": False}))
+    assert "not posted to Slack" in pts.audit_marker_problem(tmp_path, DAY)
+    (tmp_path / "later").mkdir()                                # a later run that posted clears it
+    (tmp_path / "later" / f.name).write_text(json.dumps({"day": DAY, "posted": True}))
+    assert pts.audit_marker_problem(tmp_path, DAY) is None
 
 
 def test_run_audit_without_slack_is_a_dry_run(tmp_path):
