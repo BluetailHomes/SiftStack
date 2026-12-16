@@ -172,16 +172,17 @@ def test_run_audit_failed_post_marks_not_posted_and_exits_1(tmp_path):
     assert rc == 1 and marker["posted"] is False
 
 
-def test_run_audit_holds_when_no_activity_or_no_dials_matched(tmp_path, capsys):
+def test_run_audit_holds_when_no_outbound_calls_matched(tmp_path, capsys):
     # 2026-12-15: the caller worked all day, the audit matched nothing and posted 0/150 dials.
     # A matched note, an inbound call or someone else's dial is not a dial by the caller (e8, 12-15).
     note = _model("note", [])
     note["actions"] = [_c("x", OWNER_A, 5)["ct"]]
     inbound = _model("in", [{**_c("x2", OWNER_A, 6), "dir": "inbound"}])
     other = _model("other", [{**_c("x3", OWNER_A, 7), "by": "someone@example.com"}])
-    no_action = _model("dial", [_c("x4", OWNER_A, 8)])
-    no_action["actions"] = []
-    for models in ([], [_model("a", [])], [note], [inbound], [note, other], [no_action]):
+    text = _model("text", [])
+    text["sms_out"] = [{"ct": note["actions"][0], "from": LINE, "to": OWNER_A, "manual": True, "by": CALLER}]
+    text["actions"] = list(note["actions"])
+    for models in ([], [_model("a", [])], [note], [inbound], [text], [note, other]):
         rc, marker, seen, slack = _run_audit(tmp_path, models=models)
         assert rc == 0 and not slack.called and seen == {}      # nothing posted, KPI never built
         assert marker["posted"] is False and marker["held"] is True
@@ -202,6 +203,9 @@ def test_audit_check_reports_a_held_audit_as_a_data_gap(tmp_path):
         assert pts.run_audit_check(Namespace(day=DAY, markers=str(tmp_path), slack=True)) == 1
     text = slack.call_args[0][0]
     assert "not a performance result" in text and "Re-run" not in text
+    (tmp_path / "failed").mkdir()                               # a failed post keeps the re-run advice
+    (tmp_path / "failed" / f.name).write_text(json.dumps({"day": DAY, "posted": False}))
+    assert "not posted to Slack" in pts.audit_marker_problem(tmp_path, DAY)
     (tmp_path / "later").mkdir()                                # a later run that posted clears it
     (tmp_path / "later" / f.name).write_text(json.dumps({"day": DAY, "posted": True}))
     assert pts.audit_marker_problem(tmp_path, DAY) is None

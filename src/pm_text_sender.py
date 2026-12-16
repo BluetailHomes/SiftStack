@@ -1177,15 +1177,15 @@ def _in_window(spec: str) -> bool:
     return mins(a) <= now.hour * 60 + now.minute < mins(b)
 
 
-HELD = ("the report was held: it matched no activity or no dials by the caller that day. That is a data gap "
-        "or a day without dialing, not a performance result")
+HELD = ("the report was held: it matched no outbound calls by the caller that day. That is a data gap "
+        "or a day off, not a performance result")
 
 
 def run_audit(args) -> int:
     """7:15 PM caller audit. Writes audit_posted_<day>.json (read by the next-morning
     audit-check) and exits 1 when the report could not be posted, so the workflow alert fires.
-    When no caller activity, or no outbound dial, was matched, nothing is posted: zeros would read as a performance
-    result (2026-12-15: 0 dials posted for a full working day). The marker says held instead."""
+    When no outbound call by the caller was matched (a day with no actions at all has none either),
+    nothing is posted: zeros would read as a performance result (2026-12-15: 0 dials posted for a full working day). The marker says held instead."""
     if not args.day and no_text_day(ct_now().date()):
         print(f"Today is a no-text day ({no_text_day(ct_now().date())}); no audit.")
         return 0
@@ -1210,7 +1210,7 @@ def run_audit(args) -> int:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     marker = STATE_DIR / f"audit_posted_{day}.json"
     dials = any(c["by"] == CALLER_EMAIL and c["dir"] == "outbound" for m in models for c in m["calls"])
-    if not dials or not any(m["actions"] for m in models):
+    if not dials:
         print(f"Audit {day}: {HELD}. Nothing posted. Records: {stats}")
         marker.write_text(json.dumps({"day": day, "posted": False, "held": True,
                                       "at": ct_now().isoformat(timespec="minutes"), "stats": stats}), encoding="utf-8")
@@ -1241,7 +1241,7 @@ def audit_marker_problem(folder: Path, day: str) -> str | None:
     hits = sorted(folder.rglob(f"audit_posted_{day}.json")) if folder.exists() else []
     if not hits:
         return "no audit run left a marker (it did not run, skipped its window, failed or timed out)"
-    held = False
+    held = failed = False
     for h in hits:
         try:
             got = json.loads(h.read_text(encoding="utf-8"))
@@ -1250,7 +1250,9 @@ def audit_marker_problem(folder: Path, day: str) -> str | None:
         if got.get("posted") is True:
             return None
         held = held or got.get("held") is True
-    return HELD if held else "the audit ran but its report was not posted to Slack"
+        failed = failed or got.get("held") is not True
+    # A run that had a report but could not post it is worth re-running, so it outranks a held one.
+    return HELD if held and not failed else "the audit ran but its report was not posted to Slack"
 
 
 def run_audit_check(args) -> int:
