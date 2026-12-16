@@ -361,6 +361,10 @@ def _model_record(api: Sift, rec: dict, day: str, caller: str, stats: dict) -> d
         # A malformed log row or detail costs that one record, not the whole day.
         owner = det.get("owner") or {}
         phones = _all_phones(det)
+        stop = stop_policy(owner, phones, dnc_origins(evs))
+        # A Correct that only DataSift set counts as unmarked, for the day's report and the afternoon texts.
+        auto = {n for n, ph in phones.items() if correct_source(evs, n) == "auto"}
+        phones = {n: ({**ph, "status": "UNKNOWN"} if n in auto and ph.get("status") == "CORRECT" else ph) for n, ph in phones.items()}
         calls: dict[str, dict] = {}
         for e in today:
             et = e["event_type"]
@@ -374,11 +378,22 @@ def _model_record(api: Sift, rec: dict, day: str, caller: str, stats: dict) -> d
                     cc["result"] = "noanswer"
                 elif et in ("owner.call.missed", "owner.call.received"):
                     cc["result"] = "inbound"
+        marks = []
+        for e in today:
+            if e["event_type"] != "owner.phone.status.updated":
+                continue
+            o = e["payload"]["owner"]
+            frm, to = (o.get("status") or [None, None])[0], (o.get("status") or [None, None])[-1]
+            if o.get("phone") in auto:
+                if to == "CORRECT":
+                    continue
+                frm = "UNKNOWN" if frm == "CORRECT" else frm
+            marks.append({"ct": e["_ct"], "phone": o.get("phone"), "frm": frm, "to": to, "by": _who(e)})
         m = {
             "uuid": u, "street": (det.get("address") or {}).get("street") or "", "status": det.get("status"),
             "assigned_to": det.get("assigned_to"), "tags": det.get("tags") or [], "attempts": det.get("predictivecall_attempts") or 0,
             "owner_first": (owner.get("first_name") or "").strip(), "owner_dnc": bool(owner.get("dnc")), "owner_opt_out": bool(owner.get("opt_out")),
-            "phones": phones, "stop": stop_policy(owner, phones, dnc_origins(evs)), "blocked": outreach_block(det) or hold_cohort(det),
+            "phones": phones, "stop": stop, "blocked": outreach_block(det) or hold_cohort(det),
             "primary": _d10((owner.get("primary_phone") or {}).get("number") if isinstance(owner.get("primary_phone"), dict) else owner.get("primary_phone")),
             "open_tasks": rec.get("tasks") if isinstance(rec.get("tasks"), int) else None,
             "calls": sorted(calls.values(), key=lambda c: c["ct"]), "call_days": all_call_days,
@@ -387,8 +402,7 @@ def _model_record(api: Sift, rec: dict, day: str, caller: str, stats: dict) -> d
                          "by": (e["payload"]["sms"].get("external_user") or {}).get("email")} for e in today if e["event_type"] == "owner.sms.sent"],
             "sms_in": [{"ct": e["_ct"], "from": e["payload"]["sms"].get("origin_number") or "", "text": e["payload"]["sms"].get("message") or ""}
                        for e in today if e["event_type"] == "owner.sms.received"],
-            "marks": [{"ct": e["_ct"], "phone": e["payload"]["owner"].get("phone"), "frm": (e["payload"]["owner"].get("status") or [None, None])[0], "to": (e["payload"]["owner"].get("status") or [None, None])[-1], "by": _who(e)}
-                      for e in today if e["event_type"] == "owner.phone.status.updated"],
+            "marks": marks,
             "status_changes": [{"ct": e["_ct"], "to": (e["payload"]["property"].get("status") or [None, None])[-1], "by": _who(e)} for e in today if e["event_type"] == "property.status.updated"],
             "attempt_bumps": [e["_ct"] for e in today if e["event_type"] == "property.predictivecall.attempts.increased" and _who(e) == caller],
             "notes": [e["_ct"] for e in today if e["event_type"] in ("property.message.added", "property.message.updated") and _who(e) == caller],
@@ -520,8 +534,37 @@ def is_stop(text: str) -> bool:
 #   ambiguous STOP (plain DNC on a number never confirmed) -> suppress that number, hold the
 #                                                             record for human review
 # A DNC phone whose history can't be read counts as ambiguous, so the rule fails safe.
+AUTO_CORRECT_SECS = 5
+
+
+def correct_source(evs: list[dict], number: str, before: str = "~") -> str | None:
+    """Where a phone's Correct mark came from: "confirmed" (the seller's reply or a person), "auto", or None (the
+    log doesn't show one). DataSift marks a number Correct by itself, in the same second, when it is set as the
+    primary (seen live 2026-12-14), so such a mark says nothing about who answers it (f5, 2026-12-16). A
+    confirmation stands until the number is marked Wrong/Dead. `before` = only events earlier than this timestamp."""
+    number, sets, marks = _d10(number), [], []
+    for e in evs:
+        o = (e.get("payload") or {}).get("owner") or {}
+        t, at = e.get("timestamp") or "", to_ct(e.get("timestamp") or "")
+        if e.get("event_type") == "owner.updated" and isinstance(o.get("primary_phone"), list) and o["primary_phone"]:
+            if _d10(o["primary_phone"][-1]) == number and at:
+                sets.append(at)
+        elif e.get("event_type") == "owner.phone.status.updated" and _d10(o.get("phone")) == number and t < before:
+            st = o.get("status")
+            marks.append((t, at, st[-1] if isinstance(st, list) and st else st))
+    out = None
+    for _, at, new in sorted(marks, key=lambda m: m[0]):
+        if new == "CORRECT":
+            auto = at is None or any(abs((at - x).total_seconds()) <= AUTO_CORRECT_SECS for x in sets)
+            out = "confirmed" if not auto or out == "confirmed" else "auto"
+        elif new in ("WRONG", "DEAD", "WRONG_DNC"):
+            out = None
+    return out
+
+
 def dnc_origins(evs: list[dict]) -> dict[str, str | None]:
-    """{phone: status it had just before its latest move into a DNC mark} from property logs."""
+    """{phone: status it had just before its latest move into a DNC mark} from property logs. A Correct that only
+    DataSift set (correct_source) comes back as "CORRECT, not confirmed"."""
     out = {}
     for e in sorted(evs, key=lambda e: e.get("timestamp") or ""):
         if e.get("event_type") != "owner.phone.status.updated":
@@ -530,6 +573,8 @@ def dnc_origins(evs: list[dict]) -> dict[str, str | None]:
         st = o.get("status") or [None, None]
         old, new = (st[0], st[-1]) if isinstance(st, list) else (None, st)
         if new in DNC_MARKS and old not in DNC_MARKS:
+            if old == "CORRECT" and correct_source(evs, o.get("phone"), e.get("timestamp") or "~") != "confirmed":
+                old = "CORRECT, not confirmed"
             out[_d10(o.get("phone"))] = old
     return out
 
@@ -1954,7 +1999,8 @@ def plan_extra_texts(api: Sift, prior_line_counts: Counter | None = None, ledger
             why = f"needs exactly one SMS Line tag (has {len(lines)})"
         elif (stop := stop_policy(owner, _all_phones(det), dnc_origins(evs)))["hold"]:
             why = f"STOP policy hold ({stop['why']})"
-        elif any((ph.get("status") or "").upper() in ("CORRECT", "CORRECT_DNC") for ph in owner.get("phones") or []):
+        elif any((st := (ph.get("status") or "").upper()) == "CORRECT_DNC"
+                 or (st == "CORRECT" and correct_source(evs, ph.get("number")) != "auto") for ph in owner.get("phones") or []):
             why = "owner's number already confirmed Correct"
         if why:
             skipped.append({**base, "number": None, "why": why})

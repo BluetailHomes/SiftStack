@@ -120,7 +120,8 @@ def opt_out_scope(out: dict, prior_status: str | None, matched: bool) -> str | N
     """Policy 2026-12-02 label for an opt-out (None if the reply isn't one):
     cease_and_desist  -> owner + every number, escalate
     wrong_number      -> recipient said not-owner/wrong number: that number only, owner stays eligible
-    confirmed_owner   -> STOP from a record-matched number already marked CORRECT: owner, all numbers
+    confirmed_owner   -> STOP from a record-matched number a person or the seller confirmed CORRECT: owner, all
+                         numbers (callers pass UNKNOWN for a mark only DataSift set, pts.correct_source)
     unconfirmed       -> any other STOP: that number + owner paused pending review (register line 80)"""
     if out.get("cease_and_desist"):
         return "cease_and_desist"
@@ -835,7 +836,14 @@ def handle(ds: DataSift, rules: str, ev: dict, mode: str, dry_run: bool, model: 
         note = note.replace("Owner texted from", f"Matched by line (we texted {matched['to']}); reply came from", 1)
     prior_status = next((p.get("status") for p in own.get("phones") or []
                          if digits(p.get("number")) == inbound_number), None)
-    dnc_line = (add_number_dnc_if_stop if matched else mark_number_dnc_if_stop)(ds, own, inbound_number, out)
+    if (prior_status or "").upper() == "CORRECT":
+        import pm_text_sender as pts
+        if pts.correct_source(logs, inbound_number) != "confirmed":   # DataSift marks a new primary Correct by itself
+            prior_status = "UNKNOWN"
+    if matched:
+        dnc_line = add_number_dnc_if_stop(ds, own, inbound_number, out)
+    else:
+        dnc_line = mark_number_dnc_if_stop(ds, own, inbound_number, out, prior=prior_status)
     if dnc_line:
         note += "\n" + dnc_line
         result["dnc"] = dnc_line
@@ -974,7 +982,8 @@ def dnc_status_for(out: dict, old: str | None, matched: bool) -> str:
     return "DNC"
 
 
-def mark_number_dnc_if_stop(ds: DataSift, owner: dict, number: str, out: dict, matched: bool = False) -> str:
+def mark_number_dnc_if_stop(ds: DataSift, owner: dict, number: str, out: dict, matched: bool = False,
+                            prior: str | None = None) -> str:
     """On a STOP, mark just the texting number DNC (applied even in draft mode, like the drip stop):
     status from dnc_status_for (WRONG_DNC / CORRECT_DNC / DNC). Other phones, the record status,
     lists and the owner's dnc/opt-out flags are left alone, so the property stays in marketing.
@@ -987,7 +996,7 @@ def mark_number_dnc_if_stop(ds: DataSift, owner: dict, number: str, out: dict, m
     old = ph.get("status") or "UNKNOWN"
     if old in DNC_STATUSES:
         return ""
-    new = dnc_status_for(out, old, matched)
+    new = dnc_status_for(out, prior or old, matched)   # prior = UNKNOWN when nobody confirmed the Correct mark
     try:
         ok = ds.set_phone_status(owner["uuid"], ph, new)
     except Exception as e:  # noqa: BLE001
