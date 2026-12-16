@@ -1703,9 +1703,14 @@ def run_am_start(args) -> int:
         print(f"am-start starts nothing today ({why}: not a send day).")
         return 0
     if live and getattr(args, "guard_state", None):
-        # GUARDFIRST: an alert, not a gate. It also catches a missed dispatcher or a killed guard step.
-        import drip_exit_guard
-        if not drip_exit_guard.full_result(args.guard_state, day):
+        # GUARDFIRST: an alert, not a gate, so nothing here may stop the start. The file is read directly:
+        # drip_exit_guard needs `requests`, which this job does not install.
+        try:
+            full = json.loads(Path(args.guard_state).read_text(encoding="utf-8")).get("full") or {}
+            done = full.get("day") == day and full.get("result") == "complete"
+        except Exception:  # noqa: BLE001
+            done = False
+        if not done:
             _slack(f":rotating_light: Morning start {day}: no full drip protection check has finished today. Sellers already on a drip may "
                    "be unchecked; check running drips by hand. New starts go ahead (each gets its own check).")
     pattern = gap_pattern(now.date())
