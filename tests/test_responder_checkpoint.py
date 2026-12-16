@@ -194,3 +194,19 @@ def test_7_outages_do_not_pile_up():
     assert len(c["todo"]) == 1 and c["todo"][0]["until"] == ago(90)
     ds.calls = 100; _, c, problem = ds.feed_resumable(c, NOW, NOW)
     assert ds.calls == 101 and not problem and c["todo"] == []
+
+
+def test_resend_gets_one_alert_across_runs(monkeypatch, tmp_path):
+    first, again = unmatched(m=30), unmatched(m=29); alerts = []   # 60 s apart, same words
+    (tmp_path / "c.json").write_text(json.dumps({"read_to": ago(35)}))
+    both = DS([again, first]); both.search = lambda *a, **k: []
+    assert [run_real(monkeypatch, tmp_path, both, alerts) for _ in range(3)] == [0] * 3 and len(alerts) == 1
+
+
+def test_resend_logged_only_by_the_next_run_gets_one_alert(monkeypatch, tmp_path):
+    first, again = unmatched(m=30), unmatched(m=29); alerts = []
+    (tmp_path / "c.json").write_text(json.dumps({"read_to": ago(35)}))
+    for ev in ([first], [again, first], [again, first]):
+        ds = DS(ev); ds.search = lambda *a, **k: []
+        assert run_real(monkeypatch, tmp_path, ds, alerts) == 0
+    assert len(alerts) == 1

@@ -608,7 +608,7 @@ def post_note(ds: DataSift, prop_uuid: str, note: str) -> None:
             return
         if i < 2:
             time.sleep(5)
-    slack(f"*Could not save this note on the record; it will be retried*\n{note}\n"
+    slack(f"*Could not save this note on the record; it will be retried. This first note has the right opt-out scope*\n{note}\n"
           f"https://app.reisift.io/records/properties/{prop_uuid}/details", needs_human=True)
     raise RuntimeError("message board post failed")
 
@@ -1250,9 +1250,12 @@ def main() -> int:
     for ev in sorted(events, key=lambda e: e["timestamp"]):
         ek = event_key(ev, key) if ckpt is not None else ""
         if ek and ek in ckpt["done"]:
+            seen.setdefault(inbound_fingerprint(ev), {"ts": ev["timestamp"]})   # a resend arriving next run is still a resend
             continue
         dup = duplicate_of(ev, seen)
         if dup:
+            if ek:
+                ckpt["done"][ek] = ev["timestamp"]
             sms = (ev.get("payload") or {}).get("sms") or {}
             results.append({"ts": ev["timestamp"], "from": digits(sms.get("origin_number")),
                             "text": sms.get("message"), "action": "skip", "why": "duplicate inbound",
