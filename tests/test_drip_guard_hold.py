@@ -294,7 +294,7 @@ class Full:
             self.removed.append(h); self.live.pop(h[2:], None); return True
         mp.setattr(g, "remove_history", rm); mp.setattr(pts, "_slack", lambda m: self.posted.append(m) or True)
         mp.setattr(pts, "ct_now", lambda: self.now); mp.setattr(pts, "property_logs", lambda a, u: [])
-        api = type("A", (), {"call": lambda s, path, *a: self.tagged.append(path) or {"results": []}})()
+        api = type("A", (), {"call": lambda s, path, *a: self.tagged.append((path, *a)) or {"results": []}})()
         mp.setattr(g, "_api", lambda k: api)
         import drip_swap; mp.setattr(drip_swap, "swap_live", lambda: False)
 
@@ -332,7 +332,7 @@ def test_cutoff_removes_tags_and_names_the_unchecked_only(monkeypatch, tmp_path)
     assert f.run() == 1 and not f.removed and not f.posted          # 08:45: not yet
     assert f.run() == 0 and f.removed == ["h-b0000002"]             # 08:50
     assert len(f.posted) == 1 and "b0000002" in f.posted[0] and "a0000001" not in f.posted[0]
-    assert any("b0000002/add-tags" in p for p in f.tagged) and f.result == "cutoff"
+    assert ("/api/internal/property/b0000002/", "PATCH", {"tags": [g.CUTOFF_TAG]}) in f.tagged and f.result == "cutoff"
     assert f.run() == 0 and len(f.posted) == 1
 
 

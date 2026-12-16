@@ -433,7 +433,7 @@ def full_pass(key: str, live: dict, act, dry_run: bool, cache: _Cache, stats: di
                 try:
                     import drip_swap
                     drip_swap._ensure_tag(_api(key), CUTOFF_TAG)
-                    _api(key).call(f"/api/internal/property/{pu}/add-tags/", "POST", {"tags": [CUTOFF_TAG]})
+                    _api(key).call(f"/api/internal/property/{pu}/", "PATCH", {"tags": [CUTOFF_TAG]})   # append-only
                 except Exception as e:  # noqa: BLE001
                     LOG.error("could not tag %s: %s", pu, e)
         stats["cutoff_removed"] = len(off)
