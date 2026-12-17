@@ -830,7 +830,7 @@ def drop_drip_primaries(api: Sift, to_send: list[dict], skipped: list[dict], mod
 # The P1 morning drip: 5 texts, one day apart, each 86400s after the last one actually went out,
 # so sends drift later every day. Its line comes from the drip's title ("... Morning Texts Line C ...").
 DRIP_SENDS = 5
-_DRIP_LINE_RE = re.compile(r"Morning Texts (Line (?:STL[1-6]|[A-K]))")
+_DRIP_LINE_RE = re.compile(r"Morning Texts (Line (?:STL[1-6]|[A-K]))(?![A-Za-z0-9])")   # not "Line H" inside "Line HOU4"
 
 
 def drip_rows(api: Sift, uuid: str) -> list[dict]:
@@ -851,6 +851,15 @@ def drip_line(h: dict) -> str | None:
         return _SEQ_LINE[src]
     m = _DRIP_LINE_RE.search(src)
     return "SMS " + m.group(1) if m else None
+
+
+def map_line_titles(api) -> dict[str, dict]:
+    """Learn every line's sequence title from the account, so drip_line() names lines beyond A-K/STL too.
+    Labels only: adds no line to SMS_LINE_TAGS/SMS_LINE_NUMBERS and needs no OUR_LINES. Returns the registry."""
+    import line_registry
+    reg = line_registry.discover(api)
+    _SEQ_LINE.update({v["seq_title"]: tag for tag, v in reg.items()})
+    return reg
 
 
 def drip_histories(api: Sift) -> list[dict]:

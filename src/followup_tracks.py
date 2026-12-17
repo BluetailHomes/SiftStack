@@ -305,8 +305,11 @@ def _p1_future_dates(h: dict, today: dt.date) -> list[dt.date]:
 
 
 def projected_load(api, our_lines: dict[str, str], today: dt.date) -> Counter:
-    """(l4, date) -> texts already scheduled by running P1 and FU drips (account drip history)."""
+    """(l4, date) -> texts already scheduled by running P1 and FU drips (account drip history).
+    An unreadable line list raises: enrolling on an undercounted line would pass its daily cap."""
     l4_by_tag = {tag: num[-4:] for tag, num in pts.SMS_LINE_NUMBERS.items()}
+    for tag, v in pts.map_line_titles(api).items():
+        l4_by_tag.setdefault(tag, v["l4"])
     load = Counter()
     off = 0
     while True:
