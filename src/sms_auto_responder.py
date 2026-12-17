@@ -840,10 +840,25 @@ def classify(rules: str, ctx: dict, model: str) -> dict:
     return out
 
 
+# A seller's text can be a scam link. Alerts quote it, so someone could click it and the chat app may fetch a
+# preview by itself (2026-12-17). Only our own DataSift record links stay. Email addresses are left alone.
+_LINK_RE = re.compile(
+    r"(?:[a-z][a-z0-9+.-]*://|www\.)\S+"                                                   # scheme:// or www.
+    r"|(?<![@\w.-])(?:[\w-]+\.)+[a-z]{2,}/\S*"                                             # domain.tld/path
+    r"|(?<![@\w.-])(?:[\w-]+\.)+(?:com|net|org|info|biz|co|us|io|me|xyz|top|link|site|online|shop|club|app|ly|gl|cc|ru|cn)\b(?!@)",
+    re.I)
+LINK_REMOVED = "[link removed]"
+
+
+def strip_links(text: str) -> str:
+    """`text` with every link replaced, except links to our own DataSift records."""
+    return _LINK_RE.sub(lambda m: m.group() if m.group().startswith("https://app.reisift.io/") else LINK_REMOVED, text or "")
+
+
 def slack(text: str, needs_human: bool = False) -> bool:
     """Post to the chat webhooks. Slack gets every draft; Google Chat (Rahaf's space) gets only the
     drafts flagged needs-a-human, unless GOOGLE_CHAT_ALL=true. True if at least one post was accepted."""
-    ok = False
+    ok, text = False, strip_links(text)
     for name, env in (("Slack", "SLACK_WEBHOOK_URL"), ("Google Chat", "GOOGLE_CHAT_WEBHOOK_URL")):
         url = os.environ.get(env)
         if not url:
@@ -946,7 +961,7 @@ def handle(ds: DataSift, rules: str, ev: dict, mode: str, dry_run: bool, model: 
         return result
     note = (f"{marker} DRAFT — {out['category']} (confidence {out.get('confidence', 0):.2f})"
             f"{' — NEEDS A HUMAN' if out.get('needs_human') else ''}\n"
-            f"Owner texted from {inbound_number}: {ctx['inbound_text']!r}\n"
+            f"Owner texted from {inbound_number}: {strip_links(ctx['inbound_text'])!r}\n"
             f"Suggested reply: {out.get('reply') or '(none)'}\n"
             f"Proposed: phone {inbound_number[-4:]} -> {out.get('phone_status')}; status -> {out.get('property_status')}"
             f"{'; note: ' + out['note'] if out.get('note') else ''}\nWhy: {out.get('reason', '')}")
