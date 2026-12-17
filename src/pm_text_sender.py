@@ -361,6 +361,10 @@ def _model_record(api: Sift, rec: dict, day: str, caller: str, stats: dict) -> d
         # A malformed log row or detail costs that one record, not the whole day.
         owner = det.get("owner") or {}
         phones = _all_phones(det)
+        stop = stop_policy(owner, phones, dnc_origins(evs))
+        # A Correct that only DataSift set counts as unmarked, for the day's report and the afternoon texts.
+        auto = {n for n, ph in phones.items() if correct_source(evs, n) == "auto"}
+        phones = {n: ({**ph, "status": "UNKNOWN"} if n in auto and ph.get("status") == "CORRECT" else ph) for n, ph in phones.items()}
         calls: dict[str, dict] = {}
         for e in today:
             et = e["event_type"]
@@ -374,11 +378,22 @@ def _model_record(api: Sift, rec: dict, day: str, caller: str, stats: dict) -> d
                     cc["result"] = "noanswer"
                 elif et in ("owner.call.missed", "owner.call.received"):
                     cc["result"] = "inbound"
+        marks = []
+        for e in today:
+            if e["event_type"] != "owner.phone.status.updated":
+                continue
+            o = e["payload"]["owner"]
+            frm, to = (o.get("status") or [None, None])[0], (o.get("status") or [None, None])[-1]
+            if to == "CORRECT" and _auto_mark(e["_ct"], _primary_sets(evs, o.get("phone"))):
+                continue     # even on a confirmed number: it would hide the caller's own last mark (98)
+            if o.get("phone") in auto:
+                frm = "UNKNOWN" if frm == "CORRECT" else frm
+            marks.append({"ct": e["_ct"], "phone": o.get("phone"), "frm": frm, "to": to, "by": _who(e)})
         m = {
             "uuid": u, "street": (det.get("address") or {}).get("street") or "", "status": det.get("status"),
             "assigned_to": det.get("assigned_to"), "tags": det.get("tags") or [], "attempts": det.get("predictivecall_attempts") or 0,
             "owner_first": (owner.get("first_name") or "").strip(), "owner_dnc": bool(owner.get("dnc")), "owner_opt_out": bool(owner.get("opt_out")),
-            "phones": phones, "stop": stop_policy(owner, phones, dnc_origins(evs)), "blocked": outreach_block(det) or hold_cohort(det),
+            "phones": phones, "stop": stop, "blocked": outreach_block(det) or hold_cohort(det),
             "primary": _d10((owner.get("primary_phone") or {}).get("number") if isinstance(owner.get("primary_phone"), dict) else owner.get("primary_phone")),
             "open_tasks": rec.get("tasks") if isinstance(rec.get("tasks"), int) else None,
             "calls": sorted(calls.values(), key=lambda c: c["ct"]), "call_days": all_call_days,
@@ -387,8 +402,7 @@ def _model_record(api: Sift, rec: dict, day: str, caller: str, stats: dict) -> d
                          "by": (e["payload"]["sms"].get("external_user") or {}).get("email")} for e in today if e["event_type"] == "owner.sms.sent"],
             "sms_in": [{"ct": e["_ct"], "from": e["payload"]["sms"].get("origin_number") or "", "text": e["payload"]["sms"].get("message") or ""}
                        for e in today if e["event_type"] == "owner.sms.received"],
-            "marks": [{"ct": e["_ct"], "phone": e["payload"]["owner"].get("phone"), "frm": (e["payload"]["owner"].get("status") or [None, None])[0], "to": (e["payload"]["owner"].get("status") or [None, None])[-1], "by": _who(e)}
-                      for e in today if e["event_type"] == "owner.phone.status.updated"],
+            "marks": marks,
             "status_changes": [{"ct": e["_ct"], "to": (e["payload"]["property"].get("status") or [None, None])[-1], "by": _who(e)} for e in today if e["event_type"] == "property.status.updated"],
             "attempt_bumps": [e["_ct"] for e in today if e["event_type"] == "property.predictivecall.attempts.increased" and _who(e) == caller],
             "notes": [e["_ct"] for e in today if e["event_type"] in ("property.message.added", "property.message.updated") and _who(e) == caller],
@@ -520,8 +534,46 @@ def is_stop(text: str) -> bool:
 #   ambiguous STOP (plain DNC on a number never confirmed) -> suppress that number, hold the
 #                                                             record for human review
 # A DNC phone whose history can't be read counts as ambiguous, so the rule fails safe.
+AUTO_CORRECT_SECS = 5
+
+
+def _primary_sets(evs: list[dict], number: str) -> list[dt.datetime]:
+    out = []
+    for e in evs:
+        pp = ((e.get("payload") or {}).get("owner") or {}).get("primary_phone")
+        if e.get("event_type") == "owner.updated" and isinstance(pp, list) and pp and _d10(pp[-1]) == _d10(number):
+            out.append(to_ct(e.get("timestamp") or ""))
+    return [t for t in out if t]
+
+
+def _auto_mark(at: dt.datetime | None, sets: list[dt.datetime]) -> bool:
+    """One Correct mark came with the number becoming primary (or has no readable time)."""
+    return at is None or any(abs((at - x).total_seconds()) <= AUTO_CORRECT_SECS for x in sets)
+
+
+def correct_source(evs: list[dict], number: str, before: str = "~") -> str | None:
+    """Where a phone's Correct mark came from: "confirmed" (the seller's reply or a person), "auto", or None (the
+    log doesn't show one). DataSift marks a number Correct by itself, in the same second, when it is set as the
+    primary (seen live 2026-12-14), so such a mark says nothing about who answers it (f5, 2026-12-16). A
+    confirmation stands until the number is marked Wrong/Dead. `before` = only events earlier than this timestamp."""
+    number, sets, marks = _d10(number), _primary_sets(evs, number), []
+    for e in evs:
+        o, t = (e.get("payload") or {}).get("owner") or {}, e.get("timestamp") or ""
+        if e.get("event_type") == "owner.phone.status.updated" and _d10(o.get("phone")) == number and t < before:
+            st = o.get("status")
+            marks.append((t, to_ct(t), st[-1] if isinstance(st, list) and st else st))
+    out = None
+    for _, at, new in sorted(marks, key=lambda m: m[0]):
+        if new == "CORRECT":
+            out = "confirmed" if not _auto_mark(at, sets) or out == "confirmed" else "auto"
+        elif new in ("WRONG", "DEAD", "WRONG_DNC"):
+            out = None
+    return out
+
+
 def dnc_origins(evs: list[dict]) -> dict[str, str | None]:
-    """{phone: status it had just before its latest move into a DNC mark} from property logs."""
+    """{phone: status it had just before its latest move into a DNC mark} from property logs. A Correct that only
+    DataSift set (correct_source) comes back as "CORRECT, not confirmed"."""
     out = {}
     for e in sorted(evs, key=lambda e: e.get("timestamp") or ""):
         if e.get("event_type") != "owner.phone.status.updated":
@@ -530,6 +582,8 @@ def dnc_origins(evs: list[dict]) -> dict[str, str | None]:
         st = o.get("status") or [None, None]
         old, new = (st[0], st[-1]) if isinstance(st, list) else (None, st)
         if new in DNC_MARKS and old not in DNC_MARKS:
+            if old == "CORRECT" and correct_source(evs, o.get("phone"), e.get("timestamp") or "~") != "confirmed":
+                old = "CORRECT, not confirmed"
             out[_d10(o.get("phone"))] = old
     return out
 
@@ -1722,6 +1776,17 @@ def run_am_start(args) -> int:
         why = send_holidays(now.year).get(now.date()) or no_text_day(now.date()) or now.strftime("%A")
         print(f"am-start starts nothing today ({why}: not a send day).")
         return 0
+    if live and getattr(args, "guard_state", None):
+        # GUARDFIRST: an alert, not a gate, so nothing here may stop the start. The file is read directly:
+        # drip_exit_guard needs `requests`, which this job does not install.
+        try:
+            full = json.loads(Path(args.guard_state).read_text(encoding="utf-8")).get("full") or {}
+            done = full.get("day") == day and full.get("result") == "complete"
+        except Exception:  # noqa: BLE001
+            done = False
+        if not done:
+            _slack(f":rotating_light: Morning start {day}: no full drip protection check has finished today. Sellers already on a drip may "
+                   "be unchecked; check running drips by hand. New starts go ahead (each gets its own check).")
     pattern = gap_pattern(now.date())
     api = Sift(_env("REISIFT_API_KEY") or sys.exit("REISIFT_API_KEY missing"))
     marker, problem = load_ready_file(args.ready_file, batch_date)
@@ -1954,7 +2019,8 @@ def plan_extra_texts(api: Sift, prior_line_counts: Counter | None = None, ledger
             why = f"needs exactly one SMS Line tag (has {len(lines)})"
         elif (stop := stop_policy(owner, _all_phones(det), dnc_origins(evs)))["hold"]:
             why = f"STOP policy hold ({stop['why']})"
-        elif any((ph.get("status") or "").upper() in ("CORRECT", "CORRECT_DNC") for ph in owner.get("phones") or []):
+        elif any((st := (ph.get("status") or "").upper()) == "CORRECT_DNC"
+                 or (st == "CORRECT" and correct_source(evs, ph.get("number")) != "auto") for ph in owner.get("phones") or []):
             why = "owner's number already confirmed Correct"
         if why:
             skipped.append({**base, "number": None, "why": why})
@@ -2280,6 +2346,8 @@ def call_message(g: dict) -> str:
         outcome = "left a voicemail" if g["missed"] else f"talked {g['duration']}s"
     elif g["duration"] > 0:
         outcome = f"answered, {g['duration']}s"
+    elif not g.get("final", True):
+        outcome = "no outcome recorded, treat as missed"
     else:
         outcome = "missed call, no voicemail"
     last4 = _d10(g["caller"])[-4:] or "????"
@@ -2308,6 +2376,13 @@ def fetch_events_since(api: "Sift", cutoff: dt.datetime) -> list[dict]:
 
 
 CALL_WATCH_OVERLAP_MIN, CALL_WATCH_MAX_BACK_H, CALL_WATCH_KEEP_H = 2, 12, 24
+CALL_NO_OUTCOME_MIN = 10   # the outcome normally follows within 3.5 min; after this the call is reported without one
+
+
+def call_without_outcome(g: dict, now: dt.datetime) -> bool:
+    """An inbound call logged only as "received": DataSift never added missed or answered (12-14, 22:25 CT,
+    found by 75). Nobody was told about it, so it is treated as a call to return."""
+    return not g["final"] and g["last"].replace(tzinfo=None) <= now.replace(tzinfo=None) - dt.timedelta(minutes=CALL_NO_OUTCOME_MIN)
 
 
 def run_call_watch(args) -> int:
@@ -2339,9 +2414,12 @@ def run_call_watch(args) -> int:
             cutoff = max(min(cutoff, last - dt.timedelta(minutes=CALL_WATCH_OVERLAP_MIN)),
                          now - dt.timedelta(hours=CALL_WATCH_MAX_BACK_H))
     api = Sift(_env("REISIFT_API_KEY") or sys.exit("REISIFT_API_KEY missing"))
-    calls = [g for g in group_inbound_calls(fetch_events_since(api, cutoff))
-             if g["final"] and g.get("key") not in posted
-             and cutoff.replace(tzinfo=None) < g["last"].replace(tzinfo=None) <= now.replace(tzinfo=None)]
+    wait, lo, hi = dt.timedelta(minutes=CALL_NO_OUTCOME_MIN), cutoff.replace(tzinfo=None), now.replace(tzinfo=None)
+    # A call still without an outcome is judged 10 minutes later, so its window is shifted back by as much.
+    calls = [g for g in group_inbound_calls(fetch_events_since(api, cutoff - wait))
+             if g.get("key") not in posted
+             and (lo < g["last"].replace(tzinfo=None) <= hi if g["final"]
+                  else call_without_outcome(g, now) and lo - wait < g["last"].replace(tzinfo=None))]
     print(f"call-watch: {len(calls)} inbound call(s) since {cutoff:%Y-%m-%d %H:%M} CT")
     for g in calls:
         msg = call_message(g)
@@ -2404,6 +2482,7 @@ def main() -> int:
     m.add_argument("--only-between", help="Central window like 09:50-12:00")
     m.add_argument("--ready-file", help="Friday readiness marker (topup_ready_<batch>.json); required for --send")
     m.add_argument("--batch-date", help="YYYY-MM-DD of the Batch tag (default today)")
+    m.add_argument("--guard-state", help="drip guard state file; alerts when today's full protection check has not finished")
     m.add_argument("--ignore-line-room", action="store_true",
                    help="manual only: start up to the 30-per-line ceiling, ignoring today's room estimate")
     m.set_defaults(fn=run_am_start)

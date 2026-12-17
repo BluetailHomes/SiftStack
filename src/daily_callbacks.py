@@ -90,8 +90,8 @@ def candidates(api: p.Sift, start: dt.datetime, caller: str) -> list[dict]:
             if e["resource"] not in lst:
                 lst.append(e["resource"])
     for g in p.group_inbound_calls(evs):
-        if not (g["final"] and g["missed"]):
-            continue   # answered inbound calls were handled live
+        if not (g["missed"] if g["final"] else p.call_without_outcome(g, p.ct_now()) and not g["duration"]):
+            continue   # answered inbound calls were handled live; one with no outcome at all counts as missed
         out.append({"kind": "voicemail" if g["recording"] else "missed", "at": g["first"], "number": g["caller"],
                     "line": g["line"], "owners": owners_by_caller.get(g["caller"], []), "names": g["names"],
                     "recording": g["recording"]})
@@ -249,6 +249,9 @@ def build(api: p.Sift, start: dt.datetime, caller: str, transcribe_key: str | No
             street = (det.get("address") or {}).get("street") or ""
             if stop["owner_stop"] or c["number"] in stop["blocked"]:
                 dropped.append(f"{street}: {c['kind']} from ...{c['number'][-4:]} (DNC / opted out)")
+                continue
+            if stop["hold"]:   # a STOP nobody has confirmed as the owner's: no other number until it is reviewed (f5)
+                dropped.append(f"{street}: {c['kind']} from ...{c['number'][-4:]} (STOP under review: {stop['why']})")
                 continue
             if followed_up(evs, c["at"]):
                 dropped.append(f"{street}: {c['kind']} {_ts(c['at'])} already followed up")

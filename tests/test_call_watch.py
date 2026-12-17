@@ -204,3 +204,24 @@ def test_state_posts_call_a_skipped_run_missed_and_never_twice(monkeypatch, tmp_
 def test_no_state_file_uses_window(monkeypatch, tmp_path):
     rows = [_call("2026-10-26 14:50:00", ext="old")]   # 9:50 CT, outside the 6-min window
     assert _run_state(rows, NOW, monkeypatch, tmp_path / "none.json") == 0
+
+
+# ------------------------------------------------ calls that never get an outcome (75, 2026-12-16)
+
+def test_a_call_without_an_outcome_is_posted_once_after_ten_minutes(monkeypatch, tmp_path):
+    state, at = tmp_path / "s.json", lambda m: NOW + dt.timedelta(minutes=m)
+    rows = [_call("2026-10-26 15:05:00", event="owner.call.received", ext="r1")]
+    assert [_run_state(rows, at(m), monkeypatch, state) for m in (1, 6, 11, 16, 21)] == [0, 0, 1, 0, 0]
+
+
+def test_a_call_with_a_late_outcome_is_posted_once(monkeypatch, tmp_path):
+    state, at = tmp_path / "s.json", lambda m: NOW + dt.timedelta(minutes=m)
+    utc = lambda m: f"2026-10-26 15:{5 + m:02d}:00"
+    rec, end = _call(utc(0), event="owner.call.received", ext="r1"), _call(utc(3), ext="r1")
+    assert _run_state([rec], at(1), monkeypatch, state) == 0
+    assert [_run_state([end, rec], at(m), monkeypatch, state) for m in (6, 11, 16)] == [1, 0, 0]
+
+
+def test_the_message_says_no_outcome():
+    g = pts.group_inbound_calls([_call("2026-10-26 15:01:00", event="owner.call.received")])[0]
+    assert "no outcome recorded" in pts.call_message(g)
