@@ -563,6 +563,30 @@ def test_am_start_pattern_api_error_stops_the_whole_run_before_any_prospecting(t
     assert api.writes == []   # no tag, no status on any record of any line
 
 
+def test_am_start_starts_nothing_when_the_list_view_read_fails_any_way(tmp_path):
+    """HTTP errors (RuntimeError) hold every record; anything else (timeout, network, bad JSON, unexpected
+    shape) stops the run red. Neither may start a record with an unchecked number (e8, 2026-12-17)."""
+    import urllib.error
+    import drip_swap
+    cap = {t: {"capacity": 9, "sent": 0, "running": 0, "started": 0} for t in pts.SMS_LINE_TAGS}
+    for err in (RuntimeError("HTTP 502"), TimeoutError("timed out"), urllib.error.URLError("no network"),
+                ConnectionResetError("reset"), ValueError("bad JSON"), AttributeError("'str' has no get"), KeyError("uuid")):
+        api = FakeApi({"u1": _det(), "r1": _det(tags=(drip_swap.RESTART_TAG, "SMS Line A"), status="prospecting")})
+        mk = _marker(tmp_path, uuids=["u1"], lines={"u1": "SMS Line A"})
+        with patch.object(pts, "ct_now", return_value=MON_950), patch.object(pts, "_env", return_value="k"), \
+                patch.object(pts, "Sift", return_value=api), patch.object(pts, "STATE_DIR", tmp_path), \
+                patch.object(pts, "load_capacity", return_value=cap), patch.object(pts.time, "sleep"), \
+                patch.object(pts, "list_phones", side_effect=err), patch.object(drip_swap, "swap_live", return_value=True), \
+                patch.object(pts, "ensure_pattern", return_value={"ok": True, "why": None, "created": []}), \
+                patch("line_registry.discover", return_value={}), patch.object(pts, "extend_line_registry", return_value=[]):
+            if type(err) is RuntimeError:
+                assert pts.run_am_start(_args(ready_file=mk)) == 1
+            else:
+                with pytest.raises(type(err)):
+                    pts.run_am_start(_args(ready_file=mk))
+        assert api.writes == [], err
+
+
 def test_am_start_live_starts_only_marker_records_within_capacity(tmp_path):
     api = FakeApi({"u1": _det(), "u2": _det(), "x": _det()})
     mk = _marker(tmp_path, uuids=["u1", "u2"], lines={"u1": "SMS Line A", "u2": "SMS Line A"})
