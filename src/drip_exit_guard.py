@@ -398,7 +398,7 @@ def _swap_primary(key: str, r: dict, drips: list[dict], dry_run: bool, swap_on: 
             LOG.info("%s %s: would %s%s (%s)", "DRY RUN" if dry_run else "SWAP NOT LIVE", pu, d["action"],
                      f" to ...{d['target'][-4:]}" if d["target"] else "", d["why"])
             if swap_on and d["action"] != "remove":
-                stats["swapped" if d["action"] == "swap" else "restarts"] += 1
+                stats["swapped" if d["action"] == "hold" else "restarts"] += 1
                 return True  # dry run of a live swap: don't also log a removal
             return False
         why = "was marked Wrong/Dead" if r["_reason"] == PRIMARY_WRONG else "was cleared after a Wrong mark"
@@ -406,7 +406,7 @@ def _swap_primary(key: str, r: dict, drips: list[dict], dry_run: bool, swap_on: 
     except Exception as e:  # noqa: BLE001
         LOG.error("swap failed for %s, removing the drip instead: %s", pu, e)
         return False
-    key_ = {"swap": "swapped", "restart": "restarts", "remove": "removed"}[res["action"]]
+    key_ = {"hold": "swapped", "restart": "restarts", "remove": "removed"}[res["action"]]
     stats[key_] += len(drips) if res["action"] == "remove" else 1
     if not res["ok"]:
         stats["failed"] += 1
