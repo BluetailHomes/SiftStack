@@ -64,17 +64,17 @@ LIST_PREFIX = "Jackson - Priority 1 - "
 # P1 rung lists. The batch takes the highest Top Leads score first across every rung (Kaycie
 # 2026-11-13, top_leads_score.py); a record's lowest doors-per-deal rung breaks ties (the order used
 # from 2026-11-07). Rungs already in presets 01/02 get no head start.
+# No rungs defined by age, income or credit (CEO-1217-SRCQUAL, 2026-12-17): "Senior + Vacant" and
+# "Bad Credit + Out-of-State" were removed. Their DataSift lists are untouched; the top-up just stops searching them.
 _RUNGS = [
     "Out-of-State + Vacant - 12.3 doors per deal",
     "Free & Clear + Out-of-State + Vacant - 10.7 doors per deal",
     "Free & Clear + Vacant - 18.9 doors per deal",
     "High Equity + Vacant - 19.9 doors per deal",
     "Absentee + High Equity + Vacant - 19.4 doors per deal",
-    "Senior + Vacant - 23.0 doors per deal",
     "Absentee + Vacant - 23.8 doors per deal",
     # Added 2026-11-06 (Kaycie): non-Vacant P1 rungs that still have phoned, unworked records.
     "Estate Sale - 13.9 doors per deal",
-    "Bad Credit + Out-of-State - 19.3 doors per deal",
     # Added 2026-11-13 (Kaycie): the two foreclosure rungs the top-up never searched.
     "Absentee + Notice of Default - 1.7 doors per deal",
     "Notice of Default - 7.1 doors per deal",

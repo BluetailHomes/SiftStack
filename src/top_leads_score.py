@@ -24,10 +24,9 @@ SIGNALS = {
     "estate_sale":    (2, r"estate sale"),
     "tired_landlord": (2, r"tired landlord"),
     "absentee":       (1, r"absentee|out-of-state"),
-    "senior":         (1, r"senior"),
-    "low_credit":     (1, r"bad credit|low credit"),
-    "low_income":     (1, r"low income"),
 }
+# No points for age, income or credit (CEO-1217-SRCQUAL: objective property and transaction criteria only).
+# The "senior", "low_credit" and "low_income" signals were removed 2026-12-17.
 STALE_OBIT_POINTS = 2        # only "Obit 6mo+" evidence (no "Obit under 3mo" / "Obit 3-6mo" tag)
 STACK_BONUS = 2              # two or more signals worth 3+ points
 P1_NBHD_POINTS = 2
