@@ -9,7 +9,8 @@ Dead (or a wrong-number / not-the-owner reply comes from it), we don't have to s
   next best number   = the first Dial First, then Dial Second, MOBILE on the owner that is not
                        Wrong/Dead/DNC and not blocked by the STOP policy (pm_text_sender._best_primary)
   none               -> remove the drip (the old behaviour)
-  already texted     -> make it primary and leave the drip running: the remaining days go to it
+  already texted     -> remove the drip, make it primary, no tag: the remaining texts wait for a person to
+   or logs unread       see its do-not-call value is false (f5, 2026-12-17; an earlier cold text proves nothing)
   never texted       -> remove the drip, make it primary, tag the record "Drip Restart". Monday's
                        am-start re-enrolls it (status cleared, then Prospecting) so the new number
                        gets the full 5 weekday texts. DataSift's drip waits are plain 1-day gaps and
@@ -102,9 +103,10 @@ def swap_target(det: dict, exclude: set[str] | None = None, blocked: set[str] | 
 
 
 def decide(det: dict, evs: list[dict] | None, stop: dict, wrong: str | None = None, ledger: dict | None = None) -> dict:
-    """{action: remove|swap|restart, target, why}. `wrong` = a number known to be wrong that may not be
-    marked yet (the responder decides before DataSift shows the mark). Unreadable logs -> plain swap
-    (never a restart on a guess)."""
+    """{action: remove|hold|restart, target, why}. `wrong` = a number known to be wrong that may not be
+    marked yet (the responder decides before DataSift shows the mark). No drip keeps running to a new number:
+    its do-not-call value isn't readable at this point (CEO-1216-CAP: unknown fails closed). Unreadable
+    logs -> hold (never a restart on a guess)."""
     if stop.get("hold"):
         return {"action": "remove", "target": None, "why": f"STOP policy hold ({stop.get('why')})"}
     exclude = {pts._primary_num(det.get("owner") or {})} | ({wrong} if wrong else set())
@@ -112,10 +114,10 @@ def decide(det: dict, evs: list[dict] | None, stop: dict, wrong: str | None = No
     if not target:
         return {"action": "remove", "target": None, "why": "no other eligible mobile (First/Second/unscored/Third) that isn't Wrong/Dead/DNC"}
     if evs is None:
-        return {"action": "swap", "target": target, "why": "record logs unreadable; treated as already texted"}
+        return {"action": "hold", "target": target, "why": "record logs unreadable"}
     if never_texted(evs, target, ledger):
         return {"action": "restart", "target": target, "why": "next number never texted: full 5-day drip restarts Monday"}
-    return {"action": "swap", "target": target, "why": "next number already texted: remaining drip days go to it"}
+    return {"action": "hold", "target": target, "why": "already texted before"}
 
 
 def _ensure_tag(api: pts.Sift, title: str) -> None:
@@ -151,11 +153,9 @@ def apply(api: pts.Sift, pu: str, det: dict, drips: list[dict], d: dict, old: st
     street = (det.get("address") or {}).get("street") or pu
     old_s = f"...{old[-4:]}" if old else "(none)"
     new_s = f"...{(d['target'] or '')[-4:]}"
-    ok, failed = True, []
-    if d["action"] in ("remove", "restart"):
-        failed = remove_drips(api, drips)
-        ok = not failed
-    if d["action"] in ("swap", "restart"):
+    failed = remove_drips(api, drips)
+    ok, still_running = not failed, bool(failed)
+    if d["action"] in ("hold", "restart") and ok:   # a drip still running would text the new number at once
         try:
             if not set_primary(api, det, d["target"]):
                 ok = False
@@ -172,11 +172,14 @@ def apply(api: pts.Sift, pu: str, det: dict, drips: list[dict], d: dict, old: st
             failed.append(f"tag write failed: {str(e)[:80]}")
     if d["action"] == "remove":
         line = f"Drip: primary {old_s} {reason}; {d['why']}, so the drip was removed."
-    elif d["action"] == "swap":
-        line = f"Drip: primary {old_s} {reason}; primary moved to {new_s} (already texted), drip keeps running to it."
+    elif still_running:
+        line = f"Drip: primary {old_s} {reason}; the drip could NOT be removed, so the primary was left as it is."
+    elif d["action"] == "hold":
+        line = (f"Drip: primary {old_s} {reason}; primary moved to {new_s} ({d['why']}). Drip removed, not restarted: "
+                f"remaining texts wait until {new_s} is checked for do-not-call.")
     else:
         line = (f"Drip: primary {old_s} {reason}; primary moved to {new_s}, which was never texted. Drip removed and "
-                f"tagged {RESTART_TAG!r}: Monday's morning start gives {new_s} the full 5-day drip.")
+                f"tagged {RESTART_TAG!r}: the next weekday morning start gives {new_s} the full 5-day drip if its do-not-call value is clear.")
     if failed:
         line += " PROBLEM: " + "; ".join(failed) + ". Check by hand."
     if note:
@@ -272,7 +275,8 @@ def plan_restarts(api: pts.Sift, left: dict[str, int]) -> tuple[list[dict], list
             drips = pts.drip_rows(api, u)
         except RuntimeError:
             drips = None
-        why = restart_gate(det, pts.record_stop(api, u, det), drips)
+        # `row` is the list view, the only place with the doNotCall value; it must be for the NEW number.
+        why = restart_gate(det, pts.record_stop(api, u, det), drips) or pts.dnc_unclear(row.get("phone"), e["primary"])
         if not why and left.get(e["line"], 0) <= 0:
             why = f"{e['line']} has no room left today after the new batch"
         if why:

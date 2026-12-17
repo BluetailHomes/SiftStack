@@ -1141,7 +1141,7 @@ def stop_drip_if_needed(ds: DataSift, prop_uuid: str, out: dict, inbound_is_prim
 
     Primary swap (2026-11-13, only when DRIP_SWAP_LIVE is "true"): a wrong_number / not_owner reply
     from the primary marks that number WRONG and hands the drip to the next Dial First/Second mobile
-    (drip_swap.py): already texted -> it becomes primary and the drip keeps running; never texted ->
+    (drip_swap.py): already texted -> it becomes primary, drip removed until f5 clears it; never texted ->
     drip removed, tagged Drip Restart for Monday's full 5-day start; none -> drip removed as before.
     Returns a one-line summary, or "" if untouched."""
     cat = out.get("category")

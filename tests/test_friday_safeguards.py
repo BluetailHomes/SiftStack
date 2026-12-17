@@ -55,8 +55,17 @@ class FakeApi:
         self.props, self.drips, self.logs, self.fail = props, drips or {}, logs or {}, set(fail)
         self.tags = self.TAGS if tags is None else tags
         self.writes = []
+        self.listed = {}   # {uuid: list-view phone}; default = the record's primary, doNotCall false
 
-    def call(self, path, method="GET", body=None):
+    def list_phone(self, u):
+        return self.listed.get(u, {"number": pts._primary_num(self.props[u].get("owner") or {}), "doNotCall": False})
+
+    def call(self, path, method="GET", body=None, override=None):
+        if override == "GET":   # the list view (a read sent as POST)
+            if "list" in self.fail:
+                raise RuntimeError("HTTP 502")
+            return {"results": [{"uuid": u, "phone": self.list_phone(u)} for u in body["query"]["must"]["properties"]
+                                if u in self.props]}
         if path.startswith("/api/internal/tag/") and method == "GET":
             if "tags" in self.fail:
                 raise RuntimeError("HTTP 502")
@@ -91,7 +100,7 @@ class FakeApi:
                 continue
             if "any_lists" in must and d.get("_list") not in must["any_lists"]:
                 continue
-            out.append({"uuid": u})
+            out.append({"uuid": u, "phone": self.list_phone(u)})
         return out
 
 
@@ -191,6 +200,53 @@ def test_plan_am_start_stops_at_line_capacity_and_holds_unreadable():
     assert [e["uuid"] for e in ready] == ["u1"]
     assert {e["uuid"]: e["why"][:10] for e in held} == {"u2": "SMS Line A", "u3": "record unr"}
     assert errors
+
+
+NOT_CLEARED = [({"number": PRIMARY, "doNotCall": None}, "unknown"), ({"number": PRIMARY}, "unknown"),
+               ({"number": PRIMARY, "doNotCall": True}, "flagged"), ({"number": "8165559999", "doNotCall": False}, "another number"),
+               ({}, "unreadable"), (None, "unreadable")]
+
+
+def test_dnc_unclear_only_clears_this_number_with_false():
+    assert pts.dnc_unclear({"number": "1" + PRIMARY, "doNotCall": False}, PRIMARY) is None
+    for phone, word in NOT_CLEARED:
+        assert word in pts.dnc_unclear(phone, PRIMARY)
+
+
+def test_plan_am_start_holds_a_number_not_shown_clear():
+    cap = {"SMS Line A": {"capacity": 1, "sent": 0, "running": 0, "started": 0}}
+    for phone, word in NOT_CLEARED:
+        api = FakeApi({"u1": _det(), "u2": _det()})
+        api.listed["u1"] = phone
+        ready, held, _ = pts.plan_am_start(api, ["u1", "u2"], BATCH, dict(cap))
+        assert [e["uuid"] for e in ready] == ["u2"] and word in held[0]["why"]   # the held one uses no room
+
+
+def test_plan_am_start_holds_all_when_the_list_view_is_unreadable():
+    cap = {"SMS Line A": {"capacity": 9, "sent": 0, "running": 0, "started": 0}}
+    ready, held, errors = pts.plan_am_start(FakeApi({"u1": _det()}, fail=["list"]), ["u1"], BATCH, cap)
+    assert not ready and "unreadable" in held[0]["why"] and errors
+
+
+def test_list_phones_asks_in_hundreds_and_ignores_other_records():
+    calls = []
+    def call(path, method, body, override):
+        calls.append(len(body["query"]["must"]["properties"])); assert override == "GET"
+        return {"results": [{"uuid": u, "phone": {"number": "1"}} for u in body["query"]["must"]["properties"]] + [{"uuid": "stranger"}]}
+    got = pts.list_phones(type("A", (), {"call": staticmethod(call)})(), [f"u{i}" for i in range(150)])
+    assert calls == [100, 50] and len(got) == 150
+
+
+def test_restart_held_until_the_list_shows_the_new_number_clear():
+    import drip_swap
+    for phone, word in NOT_CLEARED + [({"number": PRIMARY, "doNotCall": False}, None)]:
+        api = FakeApi({"r1": _det(tags=(drip_swap.RESTART_TAG, "SMS Line A"), status="prospecting")},
+                      tags=FakeApi.TAGS + [{"uuid": "t-r", "title": drip_swap.RESTART_TAG}])
+        api.listed["r1"] = phone
+        ready, held, errors = drip_swap.plan_restarts(api, {"SMS Line A": 3})
+        assert not errors and bool(ready) == (word is None)
+        if word:
+            assert word in held[0]["why"] and not held[0]["why"].startswith(drip_swap.MOVED_ON)   # tag kept, retried next day
 
 
 def test_plan_am_start_holds_line_changed_since_friday():
@@ -505,6 +561,30 @@ def test_am_start_pattern_api_error_stops_the_whole_run_before_any_prospecting(t
         with pytest.raises(RuntimeError, match="HTTP 400"):
             pts.run_am_start(_args(ready_file=mk))
     assert api.writes == []   # no tag, no status on any record of any line
+
+
+def test_am_start_starts_nothing_when_the_list_view_read_fails_any_way(tmp_path):
+    """HTTP errors (RuntimeError) hold every record; anything else (timeout, network, bad JSON, unexpected
+    shape) stops the run red. Neither may start a record with an unchecked number (e8, 2026-12-17)."""
+    import urllib.error
+    import drip_swap
+    cap = {t: {"capacity": 9, "sent": 0, "running": 0, "started": 0} for t in pts.SMS_LINE_TAGS}
+    for err in (RuntimeError("HTTP 502"), TimeoutError("timed out"), urllib.error.URLError("no network"),
+                ConnectionResetError("reset"), ValueError("bad JSON"), AttributeError("'str' has no get"), KeyError("uuid")):
+        api = FakeApi({"u1": _det(), "r1": _det(tags=(drip_swap.RESTART_TAG, "SMS Line A"), status="prospecting")})
+        mk = _marker(tmp_path, uuids=["u1"], lines={"u1": "SMS Line A"})
+        with patch.object(pts, "ct_now", return_value=MON_950), patch.object(pts, "_env", return_value="k"), \
+                patch.object(pts, "Sift", return_value=api), patch.object(pts, "STATE_DIR", tmp_path), \
+                patch.object(pts, "load_capacity", return_value=cap), patch.object(pts.time, "sleep"), \
+                patch.object(pts, "list_phones", side_effect=err), patch.object(drip_swap, "swap_live", return_value=True), \
+                patch.object(pts, "ensure_pattern", return_value={"ok": True, "why": None, "created": []}), \
+                patch("line_registry.discover", return_value={}), patch.object(pts, "extend_line_registry", return_value=[]):
+            if type(err) is RuntimeError:
+                assert pts.run_am_start(_args(ready_file=mk)) == 1
+            else:
+                with pytest.raises(type(err)):
+                    pts.run_am_start(_args(ready_file=mk))
+        assert api.writes == [], err
 
 
 def test_am_start_live_starts_only_marker_records_within_capacity(tmp_path):
