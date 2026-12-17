@@ -272,7 +272,8 @@ def plan_restarts(api: pts.Sift, left: dict[str, int]) -> tuple[list[dict], list
             drips = pts.drip_rows(api, u)
         except RuntimeError:
             drips = None
-        why = restart_gate(det, pts.record_stop(api, u, det), drips)
+        # `row` is the list view, the only place with the doNotCall value; it must be for the NEW number.
+        why = restart_gate(det, pts.record_stop(api, u, det), drips) or pts.dnc_unclear(row.get("phone"), e["primary"])
         if not why and left.get(e["line"], 0) <= 0:
             why = f"{e['line']} has no room left today after the new batch"
         if why:
