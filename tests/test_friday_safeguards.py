@@ -243,6 +243,7 @@ def test_run_friday_dry_run_removes_nothing_live_removes_only_weekend(tmp_path):
     rows[0]["uuid"], rows[1]["uuid"] = "weekend", "tonight"
     with patch.object(pts, "drip_histories", return_value=rows), patch.object(pts, "Sift"), \
             patch.object(pts, "ct_now", return_value=FRI_6PM), patch.object(pts, "STATE_DIR", tmp_path), \
+            patch.object(pts, "map_line_titles", return_value={"SMS Line A": {}}), \
             patch.object(guard, "remove_history", return_value=True) as rm:
         assert guard.run_friday("k", live=False, slack=False) == 0
         assert rm.call_count == 0
@@ -256,6 +257,56 @@ def test_run_friday_fails_when_drips_unreadable(tmp_path):
             patch.object(pts, "ct_now", return_value=FRI_6PM), patch.object(guard, "remove_history") as rm:
         assert guard.run_friday("k", live=True, slack=False) == 1
         assert rm.call_count == 0
+
+
+def _src(title, status="running", next_utc="2026-11-02T15:50:00"):
+    d = _drip(status, 1, next_utc)
+    d["details"]["event_extra_info"]["source"]["title"] = title
+    return d
+
+
+REG = {"SMS Line HOU4": {"seq_title": "P1 Niche - Morning Texts Line HOU4 (on Prospecting)", "l4": "0104", "number": ""},
+       "SMS Line OK2": {"seq_title": "OK2 five day (on Prospecting)", "l4": "0105", "number": ""}}
+
+
+def test_drip_line_never_takes_a_national_line_for_a_letter_line():
+    with patch.dict(pts._SEQ_LINE, {}, clear=True):
+        assert pts.drip_line(_src(REG["SMS Line HOU4"]["seq_title"])) is None   # unknown, not "Line H"
+        assert pts.drip_line(_src("P1 Niche - Morning Texts Line H (on Prospecting)")) == "SMS Line H"
+        assert pts.drip_line(_src("P1 Niche - Morning Texts Line STL2")) == "SMS Line STL2"
+
+
+def test_run_friday_counts_national_lines_without_our_lines(tmp_path):
+    rows = [_src(v["seq_title"]) for v in REG.values()] + [_src(REG["SMS Line HOU4"]["seq_title"] + " [1-1-1-3]")]
+    api = type("A", (), {"call": lambda self, path, **k: {"results": rows, "next": None}})()
+    with patch.dict(pts._SEQ_LINE, {}, clear=True), patch.object(pts, "Sift", return_value=api), \
+            patch("line_registry.discover", return_value=REG), patch.object(pts, "ct_now", return_value=FRI_6PM), \
+            patch.object(pts, "STATE_DIR", tmp_path), patch.object(guard, "remove_history") as rm:
+        tags = pts.SMS_LINE_TAGS
+        assert guard.run_friday("k", live=False, slack=False) == 0
+        assert pts.SMS_LINE_TAGS == tags and rm.call_count == 0   # labels only, no line added
+    got = json.loads((tmp_path / "friday_drips_2026-10-30.json").read_text())
+    assert [d["line"] for d in got["drips"]] == ["SMS Line HOU4", "SMS Line OK2", "SMS Line HOU4"]
+    assert got["incomplete"] is None
+
+
+def test_run_friday_says_so_when_the_line_list_is_unreadable(tmp_path, capsys):
+    for bad in ({"side_effect": RuntimeError("HTTP 502")}, {"return_value": {}}):
+        with patch.dict(pts._SEQ_LINE, {}, clear=True), patch.object(pts, "Sift"), \
+                patch("line_registry.discover", **bad), patch.object(pts, "drip_histories", return_value=[_drip("completed", 5)]), \
+                patch.object(pts, "ct_now", return_value=FRI_6PM), patch.object(pts, "STATE_DIR", tmp_path):
+            assert guard.run_friday("k", live=False, slack=False) == 1
+        assert "INCOMPLETE" in capsys.readouterr().out
+
+
+def test_followup_load_counts_national_lines():
+    import followup_tracks as ft
+    rows = [_src(REG["SMS Line HOU4"]["seq_title"])]
+    api = type("A", (), {"call": lambda self, path, **k: {"results": rows, "next": None}})()
+    with patch.dict(pts._SEQ_LINE, {}, clear=True), patch("line_registry.discover", return_value=REG), \
+            patch.object(pts, "ct_now", return_value=FRI_6PM):
+        load = ft.projected_load(api, {}, FRI_6PM.date())
+    assert load and {l4 for l4, _ in load} == {"0104"}
 
 
 # ------------------------------------------------------------ readiness marker
