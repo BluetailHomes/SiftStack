@@ -30,7 +30,12 @@ logger = logging.getLogger(__name__)
 # ── API Configuration ─────────────────────────────────────────────────
 API_BASE = "https://api.openwebninja.com/realtime-zillow-data"
 PROPERTY_ENDPOINT = f"{API_BASE}/property-details-address"
-COMPS_ENDPOINT = f"{API_BASE}/similar-sale-homes"
+# The vendor removed the former "similar-sale-homes" comps endpoint — it now
+# 404s for both address and zpid. Comps are instead sourced by a coordinate
+# search for recently-sold homes around the subject, then one detail lookup
+# per comp (by zpid) for living area / beds / baths / year built.
+SEARCH_COORDS_ENDPOINT = f"{API_BASE}/search-coordinates"
+DETAILS_ZPID_ENDPOINT = f"{API_BASE}/property-details"
 REQUEST_DELAY_MIN = 1.0
 REQUEST_DELAY_MAX = 2.0
 REQUEST_TIMEOUT = 30
@@ -44,6 +49,17 @@ MAX_MONTHS_BACK = 12
 MIN_COMPS = 3
 TARGET_COMPS = 5
 MAX_COMPS = 7
+
+# Cap on per-comp /property-details lookups per run (budget guard): we keep only
+# the nearest N single-family solds. One run makes 1 subject call + 1 coordinate
+# search (+1 if the radius/time window is widened once) + up to this many detail
+# calls ≈ 14 API calls ≈ $0.07 at $0.005/call — inside the $2/day cap.
+MAX_DETAIL_LOOKUPS = 12
+
+# Home types treated as single-family for the comp pre-filter. Everything else
+# (LOT/land, CONDO, TOWNHOUSE, MULTI_FAMILY, MANUFACTURED/mobile, APARTMENT) is
+# dropped BEFORE the detail lookup, so we never spend on or comp against them.
+SFR_HOME_TYPES = {"SINGLEFAMILY"}
 
 # ── Adjustment values (Knoxville regional calibration) ────────────────
 # These are per-unit adjustment amounts used when a comp differs from subject.
@@ -162,6 +178,51 @@ def _haversine_miles(lat1: float, lon1: float, lat2: float, lon2: float) -> floa
     return R * 2 * math.asin(math.sqrt(a))
 
 
+# ── Value parsing helpers ─────────────────────────────────────────────
+
+def _to_float(val) -> float:
+    """Coerce a possibly-string currency/number ('$250,000') to float; 0.0 on failure."""
+    if val is None:
+        return 0.0
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).replace("$", "").replace(",", "").strip()
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
+def _parse_sold_date(val) -> str:
+    """Return YYYY-MM-DD from a Zillow sold date (epoch-ms int, epoch-s, or string).
+
+    Zillow's `dateSold` on the coordinate search is epoch MILLISECONDS
+    (e.g. 1797235200000), not a date string — the old code sliced it as a
+    string and silently dropped every comp on the date filter.
+    """
+    if val is None or val == "":
+        return ""
+    if isinstance(val, (int, float)):
+        ts = float(val)
+        if ts > 1e11:          # 13-digit epoch-ms; guard against epoch-seconds too
+            ts /= 1000.0
+        try:
+            return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+        except (ValueError, OverflowError, OSError):
+            return ""
+    return str(val)[:10]
+
+
+def _normalize_home_type(home_type: str) -> str:
+    """Uppercase + strip separators: 'Single Family' / 'SINGLE_FAMILY' -> 'SINGLEFAMILY'."""
+    return "".join(ch for ch in (home_type or "").upper() if ch.isalpha())
+
+
+def _is_sfr(home_type: str) -> bool:
+    """True only for single-family. Manufactured/mobile, condo, townhouse, multi, lot -> False."""
+    return _normalize_home_type(home_type) in SFR_HOME_TYPES
+
+
 # ── API calls ─────────────────────────────────────────────────────────
 
 def _api_get(endpoint: str, params: dict, api_key: str) -> dict | None:
@@ -178,9 +239,11 @@ def _api_get(endpoint: str, params: dict, api_key: str) -> dict | None:
                 continue
             resp.raise_for_status()
             body = resp.json()
+            if isinstance(body, list):
+                return body
             if body.get("status") == "OK" and body.get("data"):
                 return body["data"]
-            return body if isinstance(body, list) else None
+            return None
         except requests.Timeout:
             logger.warning("Timeout (attempt %d/%d)", attempt, MAX_RETRIES)
         except requests.RequestException as e:
@@ -242,52 +305,128 @@ def fetch_subject_property(address: str, city: str = "", state: str = "TN",
     )
 
 
-def fetch_comparable_sales(subject: SubjectProperty, radius_miles: float = DEFAULT_RADIUS_MILES,
-                           months_back: int = DEFAULT_MONTHS_BACK,
-                           api_key: str = "") -> list[CompProperty]:
-    """Fetch comparable sold properties near the subject property."""
+def fetch_property_details_by_zpid(zpid, api_key: str = "") -> dict | None:
+    """Fetch full property details by Zillow zpid (comp sqft/beds/baths/year)."""
     api_key = api_key or config.OPENWEBNINJA_API_KEY
-    if not api_key:
-        return []
+    if not api_key or not zpid:
+        return None
+    return _api_get(DETAILS_ZPID_ENDPOINT, {"zpid": str(zpid)}, api_key)
 
-    full_address = f"{subject.address} {subject.city} {subject.state} {subject.zip_code}"
-    data = _api_get(COMPS_ENDPOINT, {"address": full_address}, api_key)
 
+def _search_sold_candidates(subject: SubjectProperty, radius_miles: float,
+                            api_key: str) -> list:
+    """One /search-coordinates call for RECENTLY_SOLD homes around the subject."""
+    params = {
+        "lat": subject.latitude,
+        "long": subject.longitude,
+        "d": radius_miles,
+        "home_status": "RECENTLY_SOLD",
+    }
+    data = _api_get(SEARCH_COORDS_ENDPOINT, params, api_key)
     time.sleep(random.uniform(REQUEST_DELAY_MIN, REQUEST_DELAY_MAX))
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return data.get("results") or data.get("props") or data.get("comps") or []
+    return []
 
-    comps = []
-    items = data if isinstance(data, list) else (data.get("comps") or data.get("results") or []) if data else []
 
-    cutoff_date = (datetime.now() - timedelta(days=months_back * 30)).strftime("%Y-%m-%d")
-
-    for item in items:
-        if isinstance(item, str):
+def _build_sold_candidates(raw_items: list, subject: SubjectProperty,
+                           radius: float, cutoff_date: str) -> list[dict]:
+    """Filter raw coordinate-search items to in-window, in-radius single-family solds."""
+    out = []
+    for item in raw_items:
+        if not isinstance(item, dict):
             continue
-
-        # Parse sold info
-        sold_price = float(item.get("lastSoldPrice") or item.get("price") or 0)
-        sold_date = str(item.get("lastSoldDate") or item.get("dateSold") or "")[:10]
-
+        sold_price = _to_float(item.get("unformattedPrice") or item.get("price")
+                               or item.get("soldPrice") or item.get("lastSoldPrice"))
         if not sold_price or sold_price < 10000:
             continue
-
-        # Filter by date
+        sold_date = _parse_sold_date(item.get("dateSold") or item.get("soldDate")
+                                     or item.get("lastSoldDate"))
         if sold_date and sold_date < cutoff_date:
             continue
-
-        lat = float(item.get("latitude") or 0)
-        lon = float(item.get("longitude") or 0)
-
-        # Filter by distance
+        lat = _to_float(item.get("latitude"))
+        lon = _to_float(item.get("longitude"))
         dist = 0.0
         if subject.latitude and subject.longitude and lat and lon:
             dist = _haversine_miles(subject.latitude, subject.longitude, lat, lon)
-            if dist > radius_miles:
+            if dist > radius:
                 continue
+        home_type = item.get("homeType") or item.get("propertyType") or ""
+        if not _is_sfr(home_type):
+            continue  # drop LOT/land, condo, townhouse, multi-family, manufactured
+        out.append({
+            "item": item, "sold_price": sold_price, "sold_date": sold_date,
+            "lat": lat, "lon": lon, "dist": dist, "home_type": home_type,
+            "zpid": item.get("zpid"),
+        })
+    return out
+
+
+def fetch_comparable_sales(subject: SubjectProperty, radius_miles: float = DEFAULT_RADIUS_MILES,
+                           months_back: int = DEFAULT_MONTHS_BACK,
+                           api_key: str = "") -> list[CompProperty]:
+    """Fetch comparable single-family sold properties near the subject.
+
+    The vendor removed the old 'similar-sale-homes' endpoint, so comps are built
+    from a coordinate search instead:
+      1. /search-coordinates for RECENTLY_SOLD homes around subject lat/lon
+      2. keep sold price/date within the date window and radius
+      3. drop non single-family (LOT/land, condo, townhouse, multi, manufactured)
+      4. sort by distance, keep the nearest MAX_DETAIL_LOOKUPS
+      5. one /property-details per kept comp (by zpid) for sqft/beds/baths/year
+
+    Returns [] when no qualifying comps exist — the caller MUST treat an empty
+    list as 'no comps', never as a valuation.
+    """
+    api_key = api_key or config.OPENWEBNINJA_API_KEY
+    if not api_key:
+        return []
+    if not (subject.latitude and subject.longitude):
+        logger.warning("Subject has no coordinates — cannot run coordinate comp search")
+        return []
+
+    used_radius, used_months = radius_miles, months_back
+    cutoff = (datetime.now() - timedelta(days=months_back * 30)).strftime("%Y-%m-%d")
+
+    items = _search_sold_candidates(subject, used_radius, api_key)
+    candidates = _build_sold_candidates(items, subject, used_radius, cutoff)
+
+    # Widen the radius/time window once if too few single-family solds came back.
+    if len(candidates) < TARGET_COMPS and (radius_miles < MAX_RADIUS_MILES or months_back < MAX_MONTHS_BACK):
+        used_radius = max(used_radius, MAX_RADIUS_MILES)
+        used_months = max(used_months, MAX_MONTHS_BACK)
+        wider_cutoff = (datetime.now() - timedelta(days=used_months * 30)).strftime("%Y-%m-%d")
+        logger.info("Only %d SFR solds within %.1f mi/%dmo — widening to %.1f mi/%dmo",
+                    len(candidates), radius_miles, months_back, used_radius, used_months)
+        items = _search_sold_candidates(subject, used_radius, api_key)
+        candidates = _build_sold_candidates(items, subject, used_radius, wider_cutoff)
+
+    # Keep only the nearest N (budget guard on the per-comp detail lookups).
+    candidates.sort(key=lambda c: c["dist"])
+    candidates = candidates[:MAX_DETAIL_LOOKUPS]
+
+    comps = []
+    for cand in candidates:
+        item = cand["item"]
+        detail = fetch_property_details_by_zpid(cand["zpid"], api_key) or {}
+        time.sleep(random.uniform(REQUEST_DELAY_MIN, REQUEST_DELAY_MAX))
+
+        # Prefer the detail payload for physical attributes; fall back to the
+        # search item. (The coordinate search does not carry living area / beds /
+        # baths / year reliably — that is why the per-comp detail call exists.)
+        sqft = int(_to_float(detail.get("livingArea") or item.get("livingArea") or item.get("sqft")))
+        bedrooms = int(_to_float(detail.get("bedrooms") or item.get("bedrooms")))
+        bathrooms = _to_float(detail.get("bathrooms") or item.get("bathrooms"))
+        year_built = int(_to_float(detail.get("yearBuilt") or item.get("yearBuilt")))
+        garage = int(_to_float(detail.get("garageSpaces") or item.get("garageSpaces")))
+        home_type = detail.get("homeType") or cand["home_type"]
 
         lot_sqft = 0
-        lot_val = item.get("lotAreaValue") or item.get("lotSize")
-        lot_units = (item.get("lotAreaUnits") or "").lower()
+        lot_val = detail.get("lotAreaValue") or item.get("lotAreaValue") or item.get("lotSize")
+        lot_units = (detail.get("lotAreaUnits") or detail.get("lotAreaUnit")
+                     or item.get("lotAreaUnit") or item.get("lotAreaUnits") or "").lower()
         if lot_val:
             try:
                 lot_sqft = int(float(lot_val) * 43560) if "acre" in lot_units else int(float(lot_val))
@@ -295,42 +434,29 @@ def fetch_comparable_sales(subject: SubjectProperty, radius_miles: float = DEFAU
                 pass
 
         comp = CompProperty(
-            address=item.get("streetAddress") or item.get("address") or "",
-            city=item.get("city") or "",
-            state=item.get("state") or subject.state,
-            zip_code=str(item.get("zipcode") or item.get("zip") or ""),
-            latitude=lat,
-            longitude=lon,
-            distance_miles=round(dist, 2),
-            sqft=int(item.get("livingArea") or item.get("sqft") or 0),
-            bedrooms=int(item.get("bedrooms") or 0),
-            bathrooms=float(item.get("bathrooms") or 0),
-            year_built=int(item.get("yearBuilt") or 0),
+            address=detail.get("streetAddress") or item.get("streetAddress") or item.get("address") or "",
+            city=detail.get("city") or item.get("city") or "",
+            state=detail.get("state") or item.get("state") or subject.state,
+            zip_code=str(detail.get("zipcode") or item.get("zipcode") or item.get("zip") or ""),
+            latitude=cand["lat"],
+            longitude=cand["lon"],
+            distance_miles=round(cand["dist"], 2),
+            sqft=sqft,
+            bedrooms=bedrooms,
+            bathrooms=bathrooms,
+            year_built=year_built,
             lot_sqft=lot_sqft,
-            property_type=item.get("homeType") or item.get("propertyType") or "",
-            sold_price=sold_price,
-            sold_date=sold_date,
-            days_on_market=int(item.get("daysOnZillow") or 0),
-            garage_spaces=int(item.get("garageSpaces") or 0),
+            property_type=home_type,
+            sold_price=cand["sold_price"],
+            sold_date=cand["sold_date"],
+            days_on_market=int(_to_float(item.get("daysOnZillow") or detail.get("daysOnZillow"))),
+            garage_spaces=garage,
         )
         comp.ppsf = round(comp.sold_price / comp.sqft, 2) if comp.sqft else 0.0
         comps.append(comp)
 
-    logger.info("Fetched %d comparable sales within %.1f mi (last %d months)", len(comps), radius_miles, months_back)
-
-    # If we don't have enough comps, try expanding radius and time window
-    if len(comps) < MIN_COMPS and (radius_miles < MAX_RADIUS_MILES or months_back < MAX_MONTHS_BACK):
-        new_radius = min(radius_miles * 1.5, MAX_RADIUS_MILES)
-        new_months = min(months_back + 3, MAX_MONTHS_BACK)
-        if new_radius > radius_miles or new_months > months_back:
-            logger.info("Only %d comps — expanding search to %.1f mi / %d months",
-                        len(comps), new_radius, new_months)
-            # Re-filter with expanded params (comps already fetched, just relax filters)
-            expanded_cutoff = (datetime.now() - timedelta(days=new_months * 30)).strftime("%Y-%m-%d")
-            # Re-process original items with relaxed filters
-            # For now, the API returns what it returns — we just note the expansion
-            pass
-
+    logger.info("Fetched %d SFR comparable sales within %.1f mi (last %d months); %d detail lookups",
+                len(comps), used_radius, used_months, len(candidates))
     return comps
 
 
@@ -873,7 +999,9 @@ def generate_comp_report(subject: SubjectProperty, comps: list[CompProperty],
 
     notes = [
         "Data Source: OpenWeb Ninja Real-Time Zillow Data API",
-        "Comparable sales sourced from Zillow's similar-sale-homes endpoint",
+        "Comparable sales sourced via Zillow coordinate search (recently-sold homes "
+        "around the subject), single-family only, each enriched with a per-comp "
+        "property-details lookup for living area, beds, baths and year built",
         "",
         "Adjustment Methodology:",
         f"  Square Footage: ${ADJ_PER_SQFT:,.0f} per sqft difference",
