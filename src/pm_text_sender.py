@@ -400,9 +400,17 @@ EXCLUDE_LEGAL_RE = re.compile(r"\bCOND\b|\bCONDO\w*|\w*CONDOMINIUM\w*|\w*COND#\w
 TYPE_MULTI_UNIT_RE = re.compile(r"duplex|triplex|fourplex|quadruplex|multi|apartment|[2-9]\s*units?", re.I)
 # Confirmed condo in structure_type -> EXCLUDE.
 CONDO_STRUCT_RE = re.compile(r"\bcondo\w*|condominium", re.I)
-# Ambiguous tokens -> FLAG (investigate, don't auto-exclude): townhouse, bare UNIT/%, PUD, ATTACHED.
-FLAG_LEGAL_RE = re.compile(r"\w*TOWNHO\w*|\bTWNH\w*|\bUNIT\b|\d+(?:\.\d+)?\s*%|\bPUD\b|\bATTACHED\b", re.I)
+# Strong ambiguous legal tokens -> always FLAG (investigate, don't auto-exclude): townhouse,
+# ownership %, PUD, ATTACHED.
+FLAG_LEGAL_STRONG_RE = re.compile(r"\w*TOWNHO\w*|\bTWNH\w*|\d+(?:\.\d+)?\s*%|\bPUD\b|\bATTACHED\b", re.I)
 FLAG_STRUCT_RE = re.compile(r"townho|\battached\b|\bpud\b", re.I)
+# Bare UNIT is ambiguous, but a subdivision plat phase ("UNIT NO 15 ... LOT 3") is a DETACHED home,
+# not a condo unit: 98's live data (2026-12-18) showed 17 of 18 bare-UNIT legal hits were plat
+# phases on detached St. Louis County homes. So UNIT alone FLAGs only when it does NOT read as
+# "UNIT [NO|#] <n>" together with a LOT/BLK token.
+UNIT_RE = re.compile(r"\bUNIT\b", re.I)
+PLAT_UNIT_RE = re.compile(r"\bUNIT\s+(?:NO\.?\s*|#\s*)?\d+", re.I)
+LOT_BLK_RE = re.compile(r"\b(?:LOT|BLK|BLOCK)\b", re.I)
 # A positive single-family signal keeps a generically-labelled record out of the FLAG queue.
 SINGLE_HINT_RE = re.compile(r"single family|\bsingle\b|\bsfr\b|detached", re.I)
 
@@ -436,11 +444,15 @@ def property_type_verdict(det: dict) -> tuple[str, str]:
         return "exclude", f"condo structure_type {st!r}"
     if m := EXCLUDE_LEGAL_RE.search(legal):
         return "exclude", f"legal {m.group(0)!r} (condo/multi-unit)"
-    # 2. Ambiguous -> FLAG (investigate, Kaycie 2026-12-18)
-    if m := FLAG_LEGAL_RE.search(legal):
-        return "flag", f"legal {m.group(0)!r} (ambiguous: townhouse/unit/PUD/attached)"
+    # 2. Ambiguous -> FLAG (investigate, Kaycie 2026-12-18; UNIT tuned with 98's live data)
+    if m := FLAG_LEGAL_STRONG_RE.search(legal):
+        return "flag", f"legal {m.group(0)!r} (ambiguous: townhouse/%/PUD/attached)"
     if FLAG_STRUCT_RE.search(st):
         return "flag", f"structure_type {st!r} (ambiguous: townhouse/attached/PUD)"
+    # Bare UNIT flags only when it is NOT a subdivision plat phase ("UNIT NO <n> ... LOT/BLK"),
+    # which 98's live data showed are detached homes, not condo units.
+    if UNIT_RE.search(legal) and not (PLAT_UNIT_RE.search(legal) and LOT_BLK_RE.search(legal)):
+        return "flag", "legal 'UNIT' (ambiguous: possible condo/attached unit)"
     # 3. No usable type info -> UNKNOWN (counted, but kept: never drop a lead on missing data)
     if not st.strip() and not legal.strip():
         return "unknown", "no property-type info (blank type)"

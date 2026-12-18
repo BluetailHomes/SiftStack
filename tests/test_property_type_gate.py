@@ -70,7 +70,18 @@ def test_townhouse_structure_flagged():
 
 
 def test_bare_unit_flagged():
-    assert v(legal_description="UNIT 12 BLK 3")[0] == "flag"
+    # A UNIT with no subdivision LOT/BLK token reads as a possible condo/attached unit -> flag.
+    assert v(legal_description="UNIT 12 THE OAKS")[0] == "flag"
+
+
+def test_unit_letter_flagged():
+    # Letter-suffixed units (no digit) are condo-shaped -> flag.
+    assert v(legal_description="UNIT B BUILDING 3")[0] == "flag"
+
+
+def test_townhome_with_unit_still_flagged():
+    # TOWNHOMES is a strong token even when a UNIT plat phrase follows -> still flag.
+    assert v(legal_description="LOT 1 THE TOWNHOMES UNIT 5 LOT 5")[0] == "flag"
 
 
 def test_percentage_interest_flagged():
@@ -94,9 +105,34 @@ def test_general_only_unknown():
     assert v(structure_type="Residential (General)")[0] == "unknown"
 
 
+# --- PASS: subdivision plat phases ("UNIT NO <n> ... LOT") are detached homes ----
+def test_plat_unit_no_with_lot_not_flagged():
+    # 98's live data: "GLASGOW VILLAGE UNIT NO 15 LOT 3" is a detached St. Louis Co. home, not a condo.
+    assert v(legal_description="GLASGOW VILLAGE UNIT NO 15 LOT 3")[0] == "pass"
+
+
+def test_plat_castle_point_not_flagged():
+    assert v(legal_description="CASTLE POINT UNIT NO 2 LOT 23")[0] == "pass"
+
+
+def test_plat_unit_hash_with_block_not_flagged():
+    assert v(legal_description="SOME SUB UNIT #4 BLK 7 LOT 2")[0] == "pass"
+
+
 # --- PASS: single-family detached / no signal ------------------------------------
 def test_single_family_structure_passes():
     assert v(structure_type="Single Family Residential", units=1)[0] == "pass"
+
+
+def test_single_family_residential_lowercase_passes():
+    # 98: structure_type also comes as lowercase "single family residential"/"residence" (45 records).
+    assert v(structure_type="single family residential", units=1)[0] == "pass"
+    assert v(structure_type="single family residence", units=1)[0] == "pass"
+
+
+def test_condominium_unit_excluded_ae39():
+    # ae39de32-shaped record: a "CONDOMINIUM UNIT" legal must EXCLUDE, not merely flag.
+    assert v(legal_description="WI CONDOMINIUM UNIT 3")[0] == "exclude"
 
 
 def test_general_single_passes():
