@@ -386,6 +386,70 @@ def outreach_block(det: dict) -> str | None:
     return NO_DIRECT_OUTREACH.get((det.get("owner") or {}).get("uuid"))
 
 
+# --- Property-type gate (Kaycie 2026-12-18, CEO-1218-INVDIR via e8) -----------------
+# Buy box is single-family DETACHED only. Confirmed ineligible types are EXCLUDED; ambiguous
+# classifications are FLAGGED (held out of enrollment, not dropped) for 98 to investigate rather
+# than auto-excluding every townhouse or legal description containing "unit". Legal-description
+# forms are 98's battle-tested set, split into EXCLUDE vs FLAG. Traps respected: `\bCOND\b` needs
+# word boundaries (so "SECOND" never matches), and only `\w*`-anchored townhouse forms are used
+# (no bare `\bTH\b`, which matched "thence" 10/10 times in 98's test).
+MOBILE_RE = re.compile(r"\bmobile\b|manufactured", re.I)
+# Confirmed condo / multi-unit tokens in a legal description -> EXCLUDE.
+EXCLUDE_LEGAL_RE = re.compile(r"\bCOND\b|\bCONDO\w*|\w*CONDOMINIUM\w*|\w*COND#\w*|\bDUPLEX\b|\bAPT\b", re.I)
+# Confirmed multi-unit in structure_type -> EXCLUDE (duplex/triplex/apartment/"N units").
+TYPE_MULTI_UNIT_RE = re.compile(r"duplex|triplex|fourplex|quadruplex|multi|apartment|[2-9]\s*units?", re.I)
+# Confirmed condo in structure_type -> EXCLUDE.
+CONDO_STRUCT_RE = re.compile(r"\bcondo\w*|condominium", re.I)
+# Ambiguous tokens -> FLAG (investigate, don't auto-exclude): townhouse, bare UNIT/%, PUD, ATTACHED.
+FLAG_LEGAL_RE = re.compile(r"\w*TOWNHO\w*|\bTWNH\w*|\bUNIT\b|\d+(?:\.\d+)?\s*%|\bPUD\b|\bATTACHED\b", re.I)
+FLAG_STRUCT_RE = re.compile(r"townho|\battached\b|\bpud\b", re.I)
+# A positive single-family signal keeps a generically-labelled record out of the FLAG queue.
+SINGLE_HINT_RE = re.compile(r"single family|\bsingle\b|\bsfr\b|detached", re.I)
+
+
+def property_type_verdict(det: dict) -> tuple[str, str]:
+    """Classify a record's property type against the single-family-detached buy box.
+
+    Returns (verdict, reason) where verdict is one of:
+      "exclude" - confirmed condo / mobile / manufactured / multi-unit (off buy box, do not enroll)
+      "flag"    - a POSITIVE ambiguous signal (townhouse, bare UNIT/%/PUD/ATTACHED): hold out of
+                  enrollment and route to 98 to verify; do NOT drop the record
+      "unknown" - no usable property-type info at all (blank / generic label). Counted separately so
+                  98 can decide whether to enrich, but NOT held out of enrollment: the standing rule
+                  is never drop a lead on missing data (CLAUDE.md). enroll_block lets these through.
+      "pass"    - single-family detached, or no disqualifying signal
+    """
+    st = str(det.get("structure_type") or "")
+    legal = str(det.get("legal_description") or "")
+    try:
+        units = int(float(det.get("units") or 0))
+    except (TypeError, ValueError):
+        units = 0
+    # 1. Confirmed ineligible -> EXCLUDE
+    if units > 1:
+        return "exclude", f"units={units} (multi-unit)"
+    if TYPE_MULTI_UNIT_RE.search(st):
+        return "exclude", f"multi-unit structure_type {st!r}"
+    if MOBILE_RE.search(st) or MOBILE_RE.search(legal):
+        return "exclude", "mobile/manufactured"
+    if CONDO_STRUCT_RE.search(st):
+        return "exclude", f"condo structure_type {st!r}"
+    if m := EXCLUDE_LEGAL_RE.search(legal):
+        return "exclude", f"legal {m.group(0)!r} (condo/multi-unit)"
+    # 2. Ambiguous -> FLAG (investigate, Kaycie 2026-12-18)
+    if m := FLAG_LEGAL_RE.search(legal):
+        return "flag", f"legal {m.group(0)!r} (ambiguous: townhouse/unit/PUD/attached)"
+    if FLAG_STRUCT_RE.search(st):
+        return "flag", f"structure_type {st!r} (ambiguous: townhouse/attached/PUD)"
+    # 3. No usable type info -> UNKNOWN (counted, but kept: never drop a lead on missing data)
+    if not st.strip() and not legal.strip():
+        return "unknown", "no property-type info (blank type)"
+    if "general" in st.lower() and not SINGLE_HINT_RE.search(st) and not SINGLE_HINT_RE.search(legal):
+        return "unknown", f"structure_type {st!r} (generic, no single-family signal)"
+    # 4. Clear or no disqualifying signal
+    return "pass", ""
+
+
 def enroll_block(det: dict) -> str | None:
     """Why this record can't start a new campaign (top-up, am-start, extra numbers), or None."""
     if why := outreach_block(det):
@@ -393,6 +457,11 @@ def enroll_block(det: dict) -> str | None:
     keys = {_tag_key(t) for t in det.get("tags") or []}
     if _tag_key(POST_SEQ_HOLD_TAG[1]) in keys:
         return f"tagged {POST_SEQ_HOLD_TAG[1]!r} (finished its sequence)"
+    verdict, reason = property_type_verdict(det)
+    if verdict == "exclude":
+        return f"off buy box - {reason}"
+    if verdict == "flag":
+        return f"flagged for type review - {reason}"
     return hold_cohort(det)
 
 
