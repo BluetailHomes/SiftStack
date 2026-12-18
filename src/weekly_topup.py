@@ -388,9 +388,10 @@ def dp_cleared(tags: list[str]) -> bool:
 ENRICH_TRACED_TAG = "P1 Enrich - Traced"
 PHONE_SCORED_TAGS = {"Dial First", "Dial Second", "Dial Third", "Dial Fourth", "Drop", "Litigator Risk - DNC"}
 
-# Dial tiers in call-order priority. These ORDER a record's phones; they are NOT a gate
-# (CEO-1212-CLAR2: Dial First/Second are priority, not a readiness requirement).
-_DIAL_TIER_ORDER = ("Dial First", "Dial Second", "Dial Third", "Dial Fourth")
+# Phone-tag selection order (CEO-1214-ENRICH): Dial First > Dial Second > unscored > Dial Third.
+# Dial Fourth, Drop, and litigator-tagged numbers are NEVER auto-selected for outreach.
+_DIAL_PRIMARY_ORDER = ("Dial First", "Dial Second")
+_NEVER_AUTO_PHONE_TAGS = {"Dial Fourth", "Drop", "Litigator Risk - DNC"}
 
 
 def _best_textable_mobile(phones: dict) -> str | None:
@@ -402,24 +403,33 @@ def _best_textable_mobile(phones: dict) -> str | None:
     primary exists -- so validate was stricter than enrollment and under-reported readiness
     (records with an unscored but usable mobile passed am-start yet failed validate).
 
-    This aligns validate with am-start: a number is usable only if type == MOBILE and status
-    not in BAD_MARKS. Dial tier orders the choice but does not gate it; among untagged usable
-    mobiles, CORRECT status is preferred. Owner-level never-dial / DNC / opt-out screening is
-    unchanged and applied by the caller (suppress_reason, idx.block, owner dnc/opt_out, STOP
-    holds); this only chooses among the record's own phones.
+    Selection order follows CEO-1214-ENRICH: Dial First > Dial Second > unscored > Dial Third.
+    A number is usable only if type == MOBILE and status not in BAD_MARKS. Dial Fourth, Drop and
+    litigator-tagged (Litigator Risk - DNC) numbers are NEVER auto-selected and are dropped from
+    the candidate set. Among unscored usable mobiles, CORRECT status is preferred. Owner-level
+    never-dial / DNC / opt-out screening is unchanged and applied by the caller (suppress_reason,
+    idx.block, owner dnc/opt_out, STOP holds); this only chooses among the record's own phones.
     """
     usable = [(n, ph) for n, ph in phones.items()
-              if ph.get("type") == "MOBILE" and ph.get("status") not in BAD_MARKS]
+              if ph.get("type") == "MOBILE" and ph.get("status") not in BAD_MARKS
+              and not _NEVER_AUTO_PHONE_TAGS & set(ph.get("tags") or [])]
     if not usable:
         return None
-    for want in _DIAL_TIER_ORDER:
+    for want in _DIAL_PRIMARY_ORDER:           # 1-2: Dial First, then Dial Second
         for n, ph in usable:
             if want in (ph.get("tags") or []):
                 return n
-    for n, ph in usable:                       # no Dial tag at all: best usable mobile, CORRECT first
+    unscored = [(n, ph) for n, ph in usable    # 3: unscored usable mobile (no scored dial tag)
+                if not PHONE_SCORED_TAGS & set(ph.get("tags") or [])]
+    for n, ph in unscored:                     # CORRECT status preferred among unscored
         if ph.get("status") == "CORRECT":
             return n
-    return usable[0][0]
+    if unscored:
+        return unscored[0][0]
+    for n, ph in usable:                       # 4: Dial Third (lowest auto-select priority)
+        if "Dial Third" in (ph.get("tags") or []):
+            return n
+    return None
 
 
 def phone_state(d: dict) -> str:

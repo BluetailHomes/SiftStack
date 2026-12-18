@@ -269,10 +269,35 @@ def test_unscored_correct_mobile_passes():
     assert _best_textable_mobile(_ph("111", tags=[])) == "111"
 
 
-def test_dial_third_or_fourth_only_passes():
-    # A usable mobile whose only tag is Dial Third or Dial Fourth is still textable.
+def test_dial_third_only_passes():
+    # CEO-1214-ENRICH: a usable mobile whose only tag is Dial Third is still textable
+    # (Dial Third is the lowest auto-select priority, but it IS selectable).
     assert _best_textable_mobile(_ph("222", tags=["Dial Third"])) == "222"
-    assert _best_textable_mobile(_ph("333", tags=["Dial Fourth"])) == "333"
+
+
+def test_never_auto_tags_excluded():
+    # CEO-1214-ENRICH: Dial Fourth, Drop and litigator-tagged numbers are NEVER auto-selected.
+    assert _best_textable_mobile(_ph("333", tags=["Dial Fourth"])) is None
+    assert _best_textable_mobile(_ph("334", tags=["Drop"])) is None
+    assert _best_textable_mobile(_ph("335", tags=["Litigator Risk - DNC"])) is None
+    # ...even when their own status is otherwise usable and no other phone exists.
+    assert _best_textable_mobile(_ph("336", status="CORRECT", tags=["Dial Fourth"])) is None
+
+
+def test_unscored_beats_dial_third():
+    # CEO-1214-ENRICH order: Dial First > Dial Second > unscored > Dial Third.
+    phones = {}
+    phones.update(_ph("t3", tags=["Dial Third"]))
+    phones.update(_ph("un", tags=[]))
+    assert _best_textable_mobile(phones) == "un"
+
+
+def test_dial_third_used_when_only_option():
+    # Excluded tags dropped; Dial Third is selected only when it's the sole remaining candidate.
+    phones = {}
+    phones.update(_ph("x4", tags=["Dial Fourth"]))   # excluded
+    phones.update(_ph("x3", tags=["Dial Third"]))    # last resort
+    assert _best_textable_mobile(phones) == "x3"
 
 
 def test_landline_only_excluded():
