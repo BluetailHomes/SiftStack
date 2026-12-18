@@ -51,8 +51,8 @@ from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pm_text_sender import (  # noqa: E402
-    CALLER_EMAIL, CALLER_USER_UUID, DEEP_PROSPECTING_TAG, DP_REVIEW_TAG, POST_SEQ_HOLD_TAG, PRESET_01_TITLE, STATE_DIR, STOP_REVIEW_TAG, Sift, _all_phones,
-    _best_primary, _env, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_histories, drip_rows, enroll_block, is_hold_tag, line_capacity, load_day,
+    BAD_MARKS, CALLER_EMAIL, CALLER_USER_UUID, DEEP_PROSPECTING_TAG, DP_REVIEW_TAG, POST_SEQ_HOLD_TAG, PRESET_01_TITLE, STATE_DIR, STOP_REVIEW_TAG, Sift, _all_phones,
+    _env, _google_chat, _in_window, _slack, _tag_key, ct_now, drip_histories, drip_rows, enroll_block, is_hold_tag, line_capacity, load_day,
     DRIP_SENDS, drip_line, greeting_name, to_ct,
     record_stop, review_tags_problem,
 )
@@ -388,6 +388,39 @@ def dp_cleared(tags: list[str]) -> bool:
 ENRICH_TRACED_TAG = "P1 Enrich - Traced"
 PHONE_SCORED_TAGS = {"Dial First", "Dial Second", "Dial Third", "Dial Fourth", "Drop", "Litigator Risk - DNC"}
 
+# Dial tiers in call-order priority. These ORDER a record's phones; they are NOT a gate
+# (CEO-1212-CLAR2: Dial First/Second are priority, not a readiness requirement).
+_DIAL_TIER_ORDER = ("Dial First", "Dial Second", "Dial Third", "Dial Fourth")
+
+
+def _best_textable_mobile(phones: dict) -> str | None:
+    """Pick the primary texting number the same way am_start_gate accepts one.
+
+    Validate previously used pm_text_sender._best_primary, which returns a number ONLY when a
+    MOBILE carries a Dial First/Second tag. But am_start_gate (the gate that actually enrolls)
+    accepts any usable MOBILE primary and only falls back to a Dial-tag search when no usable
+    primary exists -- so validate was stricter than enrollment and under-reported readiness
+    (records with an unscored but usable mobile passed am-start yet failed validate).
+
+    This aligns validate with am-start: a number is usable only if type == MOBILE and status
+    not in BAD_MARKS. Dial tier orders the choice but does not gate it; among untagged usable
+    mobiles, CORRECT status is preferred. Owner-level never-dial / DNC / opt-out screening is
+    unchanged and applied by the caller (suppress_reason, idx.block, owner dnc/opt_out, STOP
+    holds); this only chooses among the record's own phones.
+    """
+    usable = [(n, ph) for n, ph in phones.items()
+              if ph.get("type") == "MOBILE" and ph.get("status") not in BAD_MARKS]
+    if not usable:
+        return None
+    for want in _DIAL_TIER_ORDER:
+        for n, ph in usable:
+            if want in (ph.get("tags") or []):
+                return n
+    for n, ph in usable:                       # no Dial tag at all: best usable mobile, CORRECT first
+        if ph.get("status") == "CORRECT":
+            return n
+    return usable[0][0]
+
 
 def phone_state(d: dict) -> str:
     """For a record with no Dial First/Second mobile: 'pending: <why>' (enrich can still help) or 'confirmed'."""
@@ -567,7 +600,7 @@ def plan(api: Sift, target: int, pinned: dict | None = None, idx: OwnerIndex | N
                "owner_uuid": o.get("uuid"),
                "name": f"{o.get('first_name') or ''} {o.get('last_name') or ''}".strip(),
                "address": addr.get("street") if isinstance(addr, dict) else addr,
-               "best_phone": _best_primary({p["number"]: p for p in (o.get("phones") or [])}),
+               "best_phone": _best_textable_mobile({p["number"]: p for p in (o.get("phones") or [])}),
                "current_primary": o.get("primary_phone")}
         if rec["best_phone"] and any(e["best_phone"] == rec["best_phone"] or (rec["owner_uuid"] and e["owner_uuid"] == rec["owner_uuid"]) for e in eligible):
             skipped["owner or number already in batch"] += 1
@@ -820,7 +853,7 @@ def validate(api: Sift, batch_date: str, idx: OwnerIndex | None = None) -> tuple
             o = d.get("owner") or {}
             el.append({"uuid": u, "line": lines[0][len("SMS Line "):] if len(lines) == 1 else "?",
                        "owner_uuid": o.get("uuid"),
-                       "best_phone": _best_primary({p["number"]: p for p in (o.get("phones") or [])})})
+                       "best_phone": _best_textable_mobile({p["number"]: p for p in (o.get("phones") or [])})})
             details[u] = d
         # Fail closed when the exclusion tags can't be confirmed: a renamed tag would match nothing.
         if not marker["problem"]:
@@ -835,7 +868,7 @@ def validate(api: Sift, batch_date: str, idx: OwnerIndex | None = None) -> tuple
         try:
             problems = check(api, rec, batch_title, d)
             if not rec["best_phone"]:
-                problems.append("no usable Dial First/Second mobile")
+                problems.append("no usable mobile phone")
             if why := enroll_block(d):
                 problems.append(why)
             if (d.get("owner") or {}).get("dnc") or (d.get("owner") or {}).get("opt_out"):

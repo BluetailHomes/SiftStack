@@ -252,3 +252,51 @@ def test_pinned_csv_accepts_stl_lines(tmp_path):
     f = tmp_path / "b.csv"
     f.write_text("property_uuid,line\nu1,stl3\nu2,K\n", encoding="utf-8")
     assert load_pinned(str(f)) == {"u1": "STL3", "u2": "K"}
+
+
+# --- validate primary-phone selection: _best_textable_mobile (CEO-1212-CLAR2) ---
+# Validate must accept the same primary am_start_gate accepts: any usable MOBILE, not only a
+# Dial First/Second-tagged one. Dial tier orders the choice but does not gate it.
+from weekly_topup import _best_textable_mobile  # noqa: E402
+
+
+def _ph(number, type="MOBILE", status="CORRECT", tags=None):
+    return {number: {"type": type, "status": status, "tags": tags or []}}
+
+
+def test_unscored_correct_mobile_passes():
+    # No Dial tag at all, just a usable CORRECT mobile -> selected (was rejected before the fix).
+    assert _best_textable_mobile(_ph("111", tags=[])) == "111"
+
+
+def test_dial_third_or_fourth_only_passes():
+    # A usable mobile whose only tag is Dial Third or Dial Fourth is still textable.
+    assert _best_textable_mobile(_ph("222", tags=["Dial Third"])) == "222"
+    assert _best_textable_mobile(_ph("333", tags=["Dial Fourth"])) == "333"
+
+
+def test_landline_only_excluded():
+    assert _best_textable_mobile(_ph("444", type="LANDLINE", tags=["Dial First"])) is None
+    assert _best_textable_mobile(_ph("555", type="LANDLINE", tags=[])) is None
+
+
+def test_bad_mark_mobile_excluded():
+    for mark in ("WRONG", "DEAD", "DNC", "CORRECT_DNC", "WRONG_DNC"):
+        assert _best_textable_mobile(_ph("666", status=mark, tags=["Dial First"])) is None
+
+
+def test_dial_tier_orders_the_choice():
+    # Among usable mobiles, Dial First beats Dial Second beats an untagged CORRECT mobile.
+    phones = {}
+    phones.update(_ph("aaa", tags=["Dial Second"]))
+    phones.update(_ph("bbb", tags=["Dial First"]))
+    phones.update(_ph("ccc", tags=[]))
+    assert _best_textable_mobile(phones) == "bbb"
+
+
+def test_correct_preferred_among_untagged():
+    # With no Dial tags, a CORRECT mobile is chosen over an unscored (status None) one.
+    phones = {}
+    phones.update(_ph("ddd", status=None, tags=[]))
+    phones.update(_ph("eee", status="CORRECT", tags=[]))
+    assert _best_textable_mobile(phones) == "eee"
