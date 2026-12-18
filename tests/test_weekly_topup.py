@@ -92,3 +92,10 @@ def test_obituary_blocked_until_dp_cleared():
     assert skip_reason(_rec(["Obit 6mo+", "DP Researched", "Deep Prospecting"]))            # heir case
     assert skip_reason(_rec(["Obit 6mo+", "Probate", "DP Researched"])) == deep             # probate still waits
     assert skip_reason(_rec(["Obituary P1", "Obit 6mo+", "DP Researched"])) != deep         # cleared
+
+
+def test_no_rungs_by_age_income_or_credit():
+    """CEO-1217-SRCQUAL: the top-up never searches rungs defined by age, income or credit."""
+    from weekly_topup import RUNGS
+    assert not [r for r in RUNGS if any(w in r.lower() for w in ("senior", "credit", "income"))]
+    assert len(RUNGS) == 9

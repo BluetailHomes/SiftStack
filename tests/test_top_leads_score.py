@@ -31,3 +31,11 @@ def test_low_equity_penalty_and_stale_obit():
 def test_foreclosure_counts_once():
     s = score({"tags": ["Notice of Default"], "system_lists": ["Pre-Foreclosure"], "equity_percent": 40})
     assert s["score"] == 5 + 1
+
+
+def test_no_age_income_or_credit_signals():
+    """CEO-1217-SRCQUAL: objective property/transaction criteria only."""
+    import top_leads_score as t
+    assert not {"senior", "low_credit", "low_income"} & set(t.SIGNALS)
+    d = {"tags": ["Senior", "Bad Credit", "Low Income"], "lists": [], "system_lists": []}
+    assert score(d)["signals"] == []
