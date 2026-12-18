@@ -655,6 +655,7 @@ def match_by_line(ds: DataSift, sms: dict, ts: str, cursor: str | None = None) -
 def post_note(ds: DataSift, prop_uuid: str, note: str) -> None:
     """Post the handled-marker note, or tell a human what it said and raise so the text is retried
     (f5, 2026-12-16: a lost note also lost its "DNC: FAILED, mark it by hand" line)."""
+    note = strip_links(note)   # the seller's quote, and the model's reply/note/reason, which may repeat it
     head = note.split("]")[0] + "]"   # "[auto-reply xxxxxxxx]"
     for i in range(3):
         try:
@@ -789,7 +790,7 @@ def _ask(prompt: str, model: str) -> dict | None:
             return json.loads(candidate, strict=False)
         except (json.JSONDecodeError, ValueError):
             continue
-    log.warning("unparseable classifier output: %.300s", text)
+    log.warning("unparseable classifier output (%d characters)", len(text))   # public log: it can quote the seller
     return None
 
 
@@ -840,10 +841,30 @@ def classify(rules: str, ctx: dict, model: str) -> dict:
     return out
 
 
+# A seller's text can be a scam link. Alerts quote it, so someone could click it and the chat app may fetch a
+# preview by itself (2026-12-17). Only our own DataSift record links stay. Email addresses are left alone.
+# Bare domains without a path match only a list of endings, without everyday words (me, us, do, live...):
+# "Not interested.Stop" or "stop.Do not text" must reach people whole.
+_LINK_RE = re.compile(
+    r"https://app\.reisift\.io/[\w/-]+"                                                       # ours: kept, alone
+    r"|(?:[a-z][a-z0-9+.-]*://|https?:/|www\.)\S+"                                          # scheme:// or www.
+    r"|(?<![@\w.-])(?:[\w-]+\.)+(?:xn--[\w-]+|[^\W\d_]{2,})(?::\d+)?/\S*"                   # domain.tld/path
+    r"|(?<![\w.-])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?/\S*"                                     # 1.2.3.4/path
+    r"|(?<![@\w.-])(?:[\w-]+\.)+(?:com|net|org|info|biz|co|io|xyz|top|link|site|online|shop|club|app|ly|gl|cc|ru|cn"
+    r"|vip|icu|store|click|tk|page|de|uk|xn--[\w-]+|[^\W\d_a-z]{2,})\b(?!@)(?:[:?#]\S+)?",
+    re.I)
+LINK_REMOVED = "[link removed]"
+
+
+def strip_links(text: str) -> str:
+    """`text` with every link replaced, except links to our own DataSift records."""
+    return _LINK_RE.sub(lambda m: m.group() if m.group().lower().startswith("https://app.reisift.io/") else LINK_REMOVED, text or "")
+
+
 def slack(text: str, needs_human: bool = False) -> bool:
     """Post to the chat webhooks. Slack gets every draft; Google Chat (Rahaf's space) gets only the
     drafts flagged needs-a-human, unless GOOGLE_CHAT_ALL=true. True if at least one post was accepted."""
-    ok = False
+    ok, text = False, strip_links(text)
     for name, env in (("Slack", "SLACK_WEBHOOK_URL"), ("Google Chat", "GOOGLE_CHAT_WEBHOOK_URL")):
         url = os.environ.get(env)
         if not url:
@@ -853,7 +874,7 @@ def slack(text: str, needs_human: bool = False) -> bool:
         try:
             ok = requests.post(url, json={"text": text}, timeout=15).status_code < 300 or ok
         except Exception as e:  # noqa: BLE001
-            log.warning("%s post failed: %s", name, e)
+            log.warning("%s post failed: %s", name, type(e).__name__)   # the full error can hold the webhook address
     return ok
 
 
@@ -1141,7 +1162,7 @@ def stop_drip_if_needed(ds: DataSift, prop_uuid: str, out: dict, inbound_is_prim
 
     Primary swap (2026-11-13, only when DRIP_SWAP_LIVE is "true"): a wrong_number / not_owner reply
     from the primary marks that number WRONG and hands the drip to the next Dial First/Second mobile
-    (drip_swap.py): already texted -> it becomes primary and the drip keeps running; never texted ->
+    (drip_swap.py): already texted -> it becomes primary, drip removed until f5 clears it; never texted ->
     drip removed, tagged Drip Restart for Monday's full 5-day start; none -> drip removed as before.
     Returns a one-line summary, or "" if untouched."""
     cat = out.get("category")

@@ -830,7 +830,7 @@ def drop_drip_primaries(api: Sift, to_send: list[dict], skipped: list[dict], mod
 # The P1 morning drip: 5 texts, one day apart, each 86400s after the last one actually went out,
 # so sends drift later every day. Its line comes from the drip's title ("... Morning Texts Line C ...").
 DRIP_SENDS = 5
-_DRIP_LINE_RE = re.compile(r"Morning Texts (Line (?:STL[1-6]|[A-K]))")
+_DRIP_LINE_RE = re.compile(r"Morning Texts (Line (?:STL[1-6]|[A-K]))(?![A-Za-z0-9])")   # not "Line H" inside "Line HOU4"
 
 
 def drip_rows(api: Sift, uuid: str) -> list[dict]:
@@ -851,6 +851,15 @@ def drip_line(h: dict) -> str | None:
         return _SEQ_LINE[src]
     m = _DRIP_LINE_RE.search(src)
     return "SMS " + m.group(1) if m else None
+
+
+def map_line_titles(api) -> dict[str, dict]:
+    """Learn every line's sequence title from the account, so drip_line() names lines beyond A-K/STL too.
+    Labels only: adds no line to SMS_LINE_TAGS/SMS_LINE_NUMBERS and needs no OUR_LINES. Returns the registry."""
+    import line_registry
+    reg = line_registry.discover(api)
+    _SEQ_LINE.update({v["seq_title"]: tag for tag, v in reg.items()})
+    return reg
 
 
 def drip_histories(api: Sift) -> list[dict]:
@@ -1713,12 +1722,42 @@ def load_ready_file(path: str | None, day: str) -> tuple[dict | None, str | None
     return mk, None
 
 
+def list_phones(api: Sift, uuids: list[str]) -> dict[str, dict]:
+    """{property uuid: the phone its row shows in DataSift's list view}. Only the list view carries the
+    provider's doNotCall value (the record view has none), and only for the row's main phone."""
+    out = {}
+    for i in range(0, len(uuids), 100):
+        chunk = uuids[i:i + 100]
+        r = api.call("/api/internal/property/", "POST", {"limit": len(chunk), "offset": 0, "query": {"must": {"properties": chunk}}},
+                     override="GET")
+        out.update({x["uuid"]: x.get("phone") or {} for x in r.get("results") or [] if x.get("uuid") in chunk})
+    return out
+
+
+def dnc_unclear(phone: dict | None, primary: str) -> str | None:
+    """Why the number about to be texted isn't cleared, or None. Cold numbers start only when the list view
+    shows THIS number with doNotCall false (CEO-1216-CAP: unknown fails closed). Right after a swap the list
+    can still show the old number, whose value says nothing about the new one (f5, 2026-12-17)."""
+    if not phone or not phone.get("number"):
+        return "do-not-call value unreadable (no phone in DataSift's list view)"
+    if _d10(phone["number"]) != _d10(primary):
+        return "do-not-call value unknown (DataSift's list view still shows another number)"
+    if phone.get("doNotCall") is True:
+        return "primary phone is flagged do-not-call in DataSift"
+    return None if phone.get("doNotCall") is False else "do-not-call value unknown"
+
+
 def plan_am_start(api: Sift, candidates: list[str], batch_tag: str | None, capacity: dict[str, dict],
                   marker_lines: dict | None = None) -> tuple[list[dict], list[dict], list[str]]:
     """Split candidate records into (ready, held, errors). Records are taken in candidate order
     until each line's capacity is used up; anything unreadable is held, never started."""
     ready, held, errors = [], [], []
     left = {k: v["capacity"] for k, v in capacity.items()}
+    try:
+        listed = list_phones(api, candidates)
+    except RuntimeError as ex:   # fail closed: every record below is held with the reason
+        errors.append(f"do-not-call values unreadable: {str(ex)[:100]}")
+        listed = {}
     for u in candidates:
         try:
             det = api.call(f"/api/internal/property/{u}/")
@@ -1740,6 +1779,7 @@ def plan_am_start(api: Sift, candidates: list[str], batch_tag: str | None, capac
         why = am_start_gate(det, stop, drips, batch_tag)
         if not why and marker_lines and marker_lines.get(u) not in (None, e["line"]):
             why = f"line changed since Friday ({marker_lines.get(u)} -> {e['line']})"
+        why = why or dnc_unclear(listed.get(u), e["primary"])
         if not why and left.get(e["line"], 0) <= 0:
             c = capacity.get(e["line"]) or {}
             why = (f"{e['line']} has no room today (sent {c.get('sent')}, running drips {c.get('running')}, "

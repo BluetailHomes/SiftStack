@@ -398,7 +398,7 @@ def _swap_primary(key: str, r: dict, drips: list[dict], dry_run: bool, swap_on: 
             LOG.info("%s %s: would %s%s (%s)", "DRY RUN" if dry_run else "SWAP NOT LIVE", pu, d["action"],
                      f" to ...{d['target'][-4:]}" if d["target"] else "", d["why"])
             if swap_on and d["action"] != "remove":
-                stats["swapped" if d["action"] == "swap" else "restarts"] += 1
+                stats["swapped" if d["action"] == "hold" else "restarts"] += 1
                 return True  # dry run of a live swap: don't also log a removal
             return False
         why = "was marked Wrong/Dead" if r["_reason"] == PRIMARY_WRONG else "was cleared after a Wrong mark"
@@ -406,7 +406,7 @@ def _swap_primary(key: str, r: dict, drips: list[dict], dry_run: bool, swap_on: 
     except Exception as e:  # noqa: BLE001
         LOG.error("swap failed for %s, removing the drip instead: %s", pu, e)
         return False
-    key_ = {"swap": "swapped", "restart": "restarts", "remove": "removed"}[res["action"]]
+    key_ = {"hold": "swapped", "restart": "restarts", "remove": "removed"}[res["action"]]
     stats[key_] += len(drips) if res["action"] == "remove" else 1
     if not res["ok"]:
         stats["failed"] += 1
@@ -854,8 +854,15 @@ def run_friday(key: str, live: bool, slack: bool) -> int:
     A drip whose remaining texts would spill into the weekend is flagged needs_review, not removed."""
     import pm_text_sender as pts
     now = pts.ct_now()
+    api = pts.Sift(key)
+    unmapped = ""
+    try:   # without this, drips on KC/OK/CLE/HOU... lines are left out of the report
+        if not pts.map_line_titles(api):
+            unmapped = "the account returned no line sequences"
+    except Exception as e:  # noqa: BLE001
+        unmapped = str(e)[:200]
     try:
-        rows = pts.drip_histories(pts.Sift(key))
+        rows = pts.drip_histories(api)
     except Exception as e:  # noqa: BLE001
         msg = f":x: Friday drip check {now:%Y-%m-%d}: drip histories unreadable ({str(e)[:200]}). Friday prep stops here."
         print(msg)
@@ -875,6 +882,8 @@ def run_friday(key: str, live: bool, slack: bool) -> int:
             (removed if remove_history(key, c["history_uuid"]) else failed).append(c)
     out = [f"Friday drip check {now:%a %Y-%m-%d %H:%M} CT ({'LIVE' if live else 'DRY RUN'}): {len(found)} P1 drips; "
            + ", ".join(f"{k} {len(v)}" for k, v in sorted(groups.items()))]
+    if unmapped:
+        out.append(f":warning: INCOMPLETE: line list unreadable ({unmapped}); only lines A-K and STL are counted here.")
     for state in ("delayed", "weekend-bound", "failed", "unknown"):
         for c in groups.get(state, []):
             out.append(f"  {state.upper():13} {c['line'] or '?'} | property {c['property']} | sent {c['sent']}/{pts.DRIP_SENDS}"
@@ -890,12 +899,12 @@ def run_friday(key: str, live: bool, slack: bool) -> int:
     print(report)
     pts.STATE_DIR.mkdir(parents=True, exist_ok=True)
     (pts.STATE_DIR / f"friday_drips_{now:%Y-%m-%d}.json").write_text(json.dumps(
-        {"live": live, "at": now.isoformat(), "drips": found,
+        {"live": live, "at": now.isoformat(), "incomplete": unmapped or None, "drips": found,
          "removed": [c["history_uuid"] for c in removed], "failed": [c["history_uuid"] for c in failed]},
         indent=1, default=str), encoding="utf-8")
     if slack:
         pts._slack(report)
-    return 1 if failed else 0
+    return 1 if failed or unmapped else 0
 
 
 def main() -> int:

@@ -62,9 +62,9 @@ def test_target_handles_dict_tags():
     assert s.swap_target(det, {"8165550001"}) == "8165550002"
 
 
-def test_decide_swap_when_target_already_texted():
+def test_decide_hold_when_target_already_texted():
     d = s.decide(_det(), [_sent("8165550002")], NO_STOP)
-    assert d["action"] == "swap" and d["target"] == "8165550002"
+    assert d["action"] == "hold" and d["target"] == "8165550002"
 
 
 def test_decide_restart_when_never_texted():
@@ -73,16 +73,16 @@ def test_decide_restart_when_never_texted():
 
 
 def test_extra_texts_ledger_counts_as_texted():
-    assert s.decide(_det(), [], NO_STOP, ledger={"8165550002": {}})["action"] == "swap"
+    assert s.decide(_det(), [], NO_STOP, ledger={"8165550002": {}})["action"] == "hold"
 
 
 def test_inbound_reply_counts_as_texted():
     ev = {"event_type": "owner.sms.received", "payload": {"sms": {"origin_number": "+18165550002"}}}
-    assert s.decide(_det(), [ev], NO_STOP)["action"] == "swap"
+    assert s.decide(_det(), [ev], NO_STOP)["action"] == "hold"
 
 
 def test_unreadable_logs_never_restart():
-    assert s.decide(_det(), None, NO_STOP)["action"] == "swap"
+    assert s.decide(_det(), None, NO_STOP)["action"] == "hold"
 
 
 def test_decide_remove_when_no_target():
@@ -131,14 +131,24 @@ def _calls(api):
             for c in api.call.call_args_list]
 
 
-def test_apply_swap_keeps_drip():
+def test_apply_hold_removes_the_drip_before_moving_the_primary_and_never_tags():
     api = _api("8165550002")
     with patch.object(pts, "_slack"):
-        res = s.apply(api, "p1", _det(), DRIP, {"action": "swap", "target": "8165550002", "why": ""}, "8165550001", "was marked Wrong")
+        res = s.apply(api, "p1", _det(), DRIP, {"action": "hold", "target": "8165550002", "why": "already texted before"}, "8165550001", "was marked Wrong")
     calls = _calls(api)
-    assert ("/api/internal/owner/o1/", "PATCH", {"primary_phone": "8165550002"}) in calls
-    assert not any(m == "DELETE" for _, m, _ in calls)
-    assert res["ok"] and "...0002" in res["line"]
+    gone = calls.index(("/api/internal/drip-campaign-history/h1/", "DELETE", None))
+    assert gone < calls.index(("/api/internal/owner/o1/", "PATCH", {"primary_phone": "8165550002"}))
+    assert not any("tag" in p for p, _, _ in calls) and not any("tags" in (b or {}) for _, _, b in calls)
+    assert res["ok"] and "...0002" in res["line"] and "not restarted" in res["line"]
+
+
+def test_primary_stays_put_when_the_drip_could_not_be_removed():
+    for action in ("hold", "restart"):
+        api = _api("8165550002")
+        with patch.object(pts, "_slack"), patch.object(s, "remove_drips", return_value=["Line A"]):
+            res = s.apply(api, "p1", _det(), DRIP, {"action": action, "target": "8165550002", "why": "x"}, "8165550001", "x")
+        assert not any(m == "PATCH" for _, m, _ in _calls(api))   # else the running drip would text the new number
+        assert not res["ok"] and "could NOT be removed" in res["line"] and "PROBLEM" in res["line"]
 
 
 def test_apply_restart_removes_drip_and_tags():
@@ -149,13 +159,13 @@ def test_apply_restart_removes_drip_and_tags():
     assert ("/api/internal/drip-campaign-history/h1/", "DELETE", None) in calls
     assert ("/api/internal/tag/", "POST", {"title": s.RESTART_TAG}) in calls
     assert ("/api/internal/property/p1/", "PATCH", {"tags": [s.RESTART_TAG]}) in calls
-    assert res["ok"] and "Monday" in res["line"]
+    assert res["ok"] and "next weekday" in res["line"]
 
 
 def test_apply_flags_primary_that_did_not_stick():
     api = _api("")
     with patch.object(pts, "_slack") as sl:
-        res = s.apply(api, "p1", _det(), DRIP, {"action": "swap", "target": "8165550002", "why": ""}, "8165550001", "x")
+        res = s.apply(api, "p1", _det(), DRIP, {"action": "hold", "target": "8165550002", "why": ""}, "8165550001", "x")
     assert not res["ok"] and "PROBLEM" in res["line"] and ":warning:" in sl.call_args.args[0]
 
 
@@ -197,7 +207,7 @@ def test_responder_live_wrong_number_swaps():
     ds = _ds()
     own = _det(phones=[_ph("8165550001"), _ph("8165550002", "Dial Second")])["owner"]
     with patch.object(s, "swap_live", return_value=True), \
-         patch.object(s, "handle", return_value={"action": "swap", "line": "Drip: primary moved to ...0002", "ok": True}) as h:
+         patch.object(s, "handle", return_value={"action": "hold", "line": "Drip: primary moved to ...0002", "ok": True}) as h:
         line = r.stop_drip_if_needed(ds, "p1", {"category": "wrong_number"}, True, own, "8165550001")
     ds.set_phone_status.assert_called_once()
     assert ds.set_phone_status.call_args.args[2] == "WRONG"
@@ -266,7 +276,7 @@ def test_guard_wrong_primary_not_live_removes_as_before():
          patch.object(drip_exit_guard, "remove_history", return_value=True) as rm, \
          patch.object(drip_exit_guard.time, "sleep"), \
          patch.object(s, "swap_live", return_value=False), \
-         patch.object(s, "preview", return_value={"action": "swap", "target": "8165550002", "why": "w"}), \
+         patch.object(s, "preview", return_value={"action": "hold", "target": "8165550002", "why": "w"}), \
          patch.object(s, "handle") as h, patch.object(pts, "Sift"):
         stats = drip_exit_guard.run("k", ["Priority 1"], False)
     rm.assert_called_once_with("k", "h1")
