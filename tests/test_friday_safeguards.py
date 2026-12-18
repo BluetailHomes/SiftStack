@@ -168,6 +168,30 @@ def test_gate_refuses_status_missing_tag_and_drips():
     assert "already has drip history" in pts.am_start_gate(_det(), ok, [{"status": "failed"}], BATCH)
 
 
+def test_gate_blocks_never_auto_primary_tag():
+    # Primary mobile with clean status but a never-auto tag (Dial Fourth/Drop/litigator) must not enroll.
+    for tag in ("Dial Fourth", "Drop", "Litigator Risk - DNC"):
+        phones = [_phone(PRIMARY, status="CORRECT", tags=(tag,))]
+        d = _det(phones)
+        why = pts.am_start_gate(d, pts.stop_policy(d["owner"], {PRIMARY: phones[0]}, {}), [], BATCH)
+        assert why and "never auto-selected" in why and tag in why
+
+
+def test_gate_never_auto_primary_names_fallback_when_one_exists():
+    # Primary is Dial Fourth, but another mobile is Dial First: message points to it; still not enrolled.
+    phones = [_phone(PRIMARY, status="CORRECT", tags=("Dial Fourth",)), _phone(OTHER, tags=("Dial First",))]
+    d = _det(phones)
+    why = pts.am_start_gate(d, pts.stop_policy(d["owner"], {p["number"]: p for p in phones}, {}), [], BATCH)
+    assert why and f"...{OTHER[-4:]}" in why
+
+
+def test_gate_never_auto_primary_no_fallback():
+    phones = [_phone(PRIMARY, status="CORRECT", tags=("Drop",))]
+    d = _det(phones)
+    why = pts.am_start_gate(d, pts.stop_policy(d["owner"], {PRIMARY: phones[0]}, {}), [], BATCH)
+    assert why and "no allowed mobile to fall back to" in why
+
+
 def test_gate_wrong_number_stop_on_other_phone_does_not_hold_owner():
     phones = [_phone(PRIMARY), _phone(OTHER, "WRONG_DNC", tags=())]
     d = _det(phones)

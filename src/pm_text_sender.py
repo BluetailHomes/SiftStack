@@ -84,6 +84,10 @@ NO_TEXT_DAYS = {
 }
 TERMINAL_MARKS = {"CORRECT", "WRONG", "DEAD", "DNC", "CORRECT_DNC", "WRONG_DNC"}   # marks that end the afternoon text for a number
 BAD_MARKS = {"WRONG", "DEAD", "DNC", "CORRECT_DNC", "WRONG_DNC"}                    # marks that disqualify a number as the drip's primary phone
+# Phone TAGS (not status marks) that must never be auto-selected as a drip primary (CEO-1214-ENRICH).
+# Mirrors weekly_topup._NEVER_AUTO_PHONE_TAGS (commit d212317): the gate is the last line of defense,
+# so a record whose primary carries one of these is not enrolled even if its status looks clean.
+NEVER_AUTO_PHONE_TAGS = {"Dial Fourth", "Drop", "Litigator Risk - DNC"}
 # P1's review tags (verified in DataSift 2026-10-27). Property details carry tag titles, so the
 # gates match titles; review_tags_problem() checks these uuids still carry these titles, so a
 # rename fails closed instead of silently matching nothing. "Text Only" (56e19b76) is a dialer
@@ -1203,6 +1207,10 @@ def am_start_gate(det: dict, stop: dict, drips: list[dict] | None, batch_tag: st
         return "no primary phone" + (f" (best candidate ...{best[-4:]})" if best else " and no Dial First/Second mobile")
     if phones[primary].get("type") != "MOBILE" or phones[primary].get("status") in BAD_MARKS:
         return f"primary phone is {phones[primary].get('type')}/{phones[primary].get('status')}"
+    if bad_tags := (NEVER_AUTO_PHONE_TAGS & set(phones[primary].get("tags") or [])):
+        best = _best_primary(phones)
+        return (f"primary phone is tagged {', '.join(sorted(bad_tags))} (never auto-selected; CEO-1214-ENRICH)"
+                + (f"; best allowed mobile ...{best[-4:]}" if best else "; no allowed mobile to fall back to"))
     if stop["hold"]:
         return f"STOP policy hold ({stop['why']})"
     if primary in stop["blocked"]:
