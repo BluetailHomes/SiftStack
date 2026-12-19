@@ -125,10 +125,11 @@ def test_flat_address_handles_flat_string_and_zip_aliases():
 
 
 class _FakeSift:
-    def __init__(self, rec=None, raise_on_get=False, tasks=None):
+    def __init__(self, rec=None, raise_on_get=False, tasks=None, notes=None):
         self._rec = rec or {}
         self._raise = raise_on_get
         self._tasks = tasks or []
+        self._notes = notes or []
 
     def get_property(self, uuid):
         if self._raise:
@@ -139,7 +140,7 @@ class _FakeSift:
         return self._tasks
 
     def messages(self, uuid, max_rows=12):
-        return []
+        return self._notes
 
 
 def test_record_context_builds_fact_block():
@@ -174,6 +175,20 @@ def test_record_context_renders_task_notes_and_redacts_phones():
     assert "$72,000" in block
     # full phone redacted to last 4 in both title and note; raw 7-digit gone
     assert "816-555-0628" not in block
+    assert "...0628" in block
+
+
+def test_record_context_redacts_phones_in_recent_notes():
+    # Full phone numbers in a note body must be redacted to the last 4 before
+    # the note reaches the prompt (e8 GO 12-19 ORCONFIG safeguard); the $ limit
+    # and the note text itself must survive.
+    rec = {"address": {"street": "123 Example St", "city": "Testville",
+                       "state": "ZZ"}}
+    notes = [{"message": "Seller texted from 555-555-0628, wants $72,000."}]
+    block = retrieval.record_context(_FakeSift(rec, notes=notes), "u-1")
+    assert "RECENT NOTES (FACT, newest first):" in block
+    assert "wants $72,000" in block
+    assert "555-555-0628" not in block
     assert "...0628" in block
 
 

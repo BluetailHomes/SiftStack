@@ -61,7 +61,10 @@ def _flat_address(rec: dict) -> str:
 
 
 def _note_text(note: dict) -> str:
-    return (note.get("message") or "").strip()
+    # Full phone numbers in note bodies are redacted to the last 4 before the
+    # string can reach the model prompt (e8 GO 12-19 ORCONFIG safeguard). Uses
+    # the same _redact_phones defined below (resolved at call time).
+    return _redact_phones((note.get("message") or "").strip())
 
 
 # Full US phone numbers in task/note text are redacted to the last 4 before the
