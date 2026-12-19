@@ -71,7 +71,11 @@ def test_confidential_request_sends_zdr_and_deny(monkeypatch):
     prov = seen["body"]["provider"]
     assert prov["zdr"] is True
     assert prov["data_collection"] == "deny"
-    assert prov["require_parameters"] is True
+    # require_parameters was dropped (546c8a6): combined with zdr +
+    # data_collection=deny it 404s the ZDR-attested endpoint. Privacy is
+    # enforced by zdr + data_collection=deny + the post-response ZDR re-check,
+    # so the key must NOT be sent.
+    assert "require_parameters" not in prov
     # Only ZDR-eligible models are offered.
     assert set(seen["body"]["models"]) <= ZDR_SET
 

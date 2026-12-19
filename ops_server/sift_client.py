@@ -95,9 +95,41 @@ class Sift:
                 break
         return out[:max_rows]
 
+    @staticmethod
+    def _task_property(t: dict) -> str:
+        """The record uuid a task is attached to. The field is normally a flat
+        uuid string but may arrive as a nested object."""
+        a = t.get("assigned_to_property")
+        if isinstance(a, dict):
+            return a.get("uuid") or a.get("id") or ""
+        return a or ""
+
     def tasks(self, uuid: str, max_rows: int = 100) -> list[dict]:
-        r = self.call(f"/api/internal/property/{uuid}/task/?limit={max_rows}") or {}
-        return r.get("results") or r.get("data") or []
+        """OPEN tasks for one record, newest-relevant first.
+
+        The per-property sub-resource (`/property/{uuid}/task/`) 404s on this
+        account, which is why open tasks silently came back empty. The working
+        path is the account-level task list filtered to the record. `completed`
+        is a TIMESTAMP (null == open), so we both ask the server for
+        `completed=false` AND drop any row that still carries a completed value.
+        We ALWAYS client-filter to this uuid as well, so that if the server ever
+        ignores the `property` filter it cannot leak another record's tasks."""
+        out: list[dict] = []
+        off = 0
+        while len(out) < max_rows:
+            r = self.call(
+                f"/api/internal/task/?limit=100&offset={off}"
+                f"&completed=false&property={uuid}") or {}
+            rows = r.get("results") or r.get("data") or (r if isinstance(r, list) else [])
+            if not rows:
+                break
+            for t in rows:
+                if self._task_property(t) == uuid and not t.get("completed"):
+                    out.append(t)
+            if len(rows) < 100:
+                break
+            off += 100
+        return out[:max_rows]
 
     def search(self, must: dict, limit: int = 200) -> list[dict]:
         out, off = [], 0

@@ -125,9 +125,10 @@ def test_flat_address_handles_flat_string_and_zip_aliases():
 
 
 class _FakeSift:
-    def __init__(self, rec=None, raise_on_get=False):
+    def __init__(self, rec=None, raise_on_get=False, tasks=None):
         self._rec = rec or {}
         self._raise = raise_on_get
+        self._tasks = tasks or []
 
     def get_property(self, uuid):
         if self._raise:
@@ -135,7 +136,7 @@ class _FakeSift:
         return self._rec
 
     def tasks(self, uuid, max_rows=20):
-        return []
+        return self._tasks
 
     def messages(self, uuid, max_rows=12):
         return []
@@ -155,6 +156,35 @@ def test_record_context_read_error_degrades_to_missing():
     block = retrieval.record_context(_FakeSift(raise_on_get=True), "u-9")
     assert "could not be read" in block
     assert "MISSING" in block
+
+
+def test_record_context_renders_task_notes_and_redacts_phones():
+    # The decision limit lives in the task's `notes` field (Bug B). It must be
+    # rendered, the dollar amount must survive, and a full phone number in the
+    # note must be redacted to the last 4 (e8 GO privacy condition 2).
+    rec = {"address": {"street": "123 Example St", "city": "Testville",
+                       "state": "ZZ"}}
+    tasks = [{"title": "Call seller 555-555-0628",
+              "due_date": "2027-04-01",
+              "notes": "YOUR LIMIT IS $72,000. Text only at 555-555-0628."}]
+    block = retrieval.record_context(_FakeSift(rec, tasks=tasks), "u-1")
+    assert "OPEN TASKS (FACT):" in block
+    assert "note (FACT): YOUR LIMIT IS $72,000." in block
+    # dollar amount preserved
+    assert "$72,000" in block
+    # full phone redacted to last 4 in both title and note; raw 7-digit gone
+    assert "816-555-0628" not in block
+    assert "...0628" in block
+
+
+def test_redact_phones_leaves_amounts_zips_dates():
+    s = "$72,000 offer, zip 64101, due 2027-04-01, call 8165550628"
+    out = retrieval._redact_phones(s)
+    assert "$72,000" in out
+    assert "64101" in out
+    assert "2027-04-01" in out
+    assert "8165550628" not in out
+    assert "...0628" in out
 
 
 # --------------------------------------------------------------- teammate

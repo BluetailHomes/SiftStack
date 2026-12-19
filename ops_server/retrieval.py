@@ -64,6 +64,18 @@ def _note_text(note: dict) -> str:
     return (note.get("message") or "").strip()
 
 
+# Full US phone numbers in task/note text are redacted to the last 4 before the
+# string ever reaches the model prompt (e8 GO 12-19, privacy condition 2). The
+# pattern needs a 3-3-4 digit shape, so dollar amounts ($72,000), ZIPs and ISO
+# dates are left untouched; already-masked "..0628" fragments are left as-is.
+_PHONE_RE = re.compile(
+    r"(?<!\d)(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?(\d{4})(?!\d)")
+
+
+def _redact_phones(s: str) -> str:
+    return _PHONE_RE.sub(lambda m: "..." + m.group(1), s or "")
+
+
 def record_context(api: Sift, uuid: str, *, max_notes: int = 12,
                    max_tasks: int = 20) -> str:
     """A compact, factual context block for the brain: record fields + open
@@ -96,9 +108,15 @@ def record_context(api: Sift, uuid: str, *, max_notes: int = 12,
     if tks:
         lines.append("OPEN TASKS (FACT):")
         for t in tks[:max_tasks]:
-            title = t.get("title") or t.get("name") or ""
+            title = _redact_phones((t.get("title") or t.get("name") or "").strip())
             due = t.get("due_date") or t.get("due") or ""
             lines.append(f"  - {title} (due {due})" if due else f"  - {title}")
+            # The task's instructions/limits live in the notes field; render it
+            # (redacted, truncated) so the teammate can state the seller's own
+            # decision limit instead of guessing. (Bug B fix, e8 GO 12-19.)
+            note = _redact_phones((t.get("notes") or "").strip())
+            if note:
+                lines.append(f"      note (FACT): {note[:400]}")
 
     try:
         notes = api.messages(uuid, max_rows=max_notes) or []
