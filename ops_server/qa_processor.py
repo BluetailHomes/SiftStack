@@ -1,0 +1,158 @@
+"""Q:/A: note processor (CEO-1218-SATSETUP fallback spec, from e8).
+
+Trigger : a DataSift note on a seller record whose text starts with "Q:"
+          (Rahaf's question marker).
+Output  : exactly ONE new note starting "A: (AI draft)" containing
+            - a one-line answer
+            - what we know, each item labeled FACT / SELLER SAID / ESTIMATE / MISSING
+            - one suggested next step
+            - "Needs Kaycie? No" or "Needs Kaycie? Yes: <what>, <why>, <by when>"
+          plus a trailing dedupe marker line "[ai-qa re:<q_note_id>]".
+
+Guardrails (hard):
+  * Draft only. The sole write is Sift.add_note. Never touches status, stage,
+    tags, phones or tasks. Never contacts a seller.
+  * Never invents comps / values / repairs / history. The brain (75's system
+    prompt) enforces FACT/SELLER-SAID/ESTIMATE/MISSING labeling; unknown -> MISSING.
+  * If the record can't be read, it posts an "A: (AI draft)" note saying so
+    (75 follows up) rather than guessing.
+  * Never answers the same Q: twice: dedupe by the Q: note's id via the marker.
+  * Uses the shared Sift read pacing (f5/98 share the account key).
+
+Nothing here runs against a seller record before the Saturday demo; the runner
+gates that (RUN_AGAINST_SELLERS). Test first on an internal/non-seller record.
+"""
+from __future__ import annotations
+
+import re
+
+from logging_config import get_logger, log_event
+from openrouter_client import OpenRouterClient, SpendCapReached
+from sift_client import Sift, SiftError
+
+LOG = get_logger("ops.qa")
+
+Q_PREFIX = "Q:"
+A_PREFIX = "A: (AI draft)"
+MARKER_RE = re.compile(r"\[ai-qa re:([0-9a-zA-Z\-]+)\]")
+
+
+def _text(note: dict) -> str:
+    return (note.get("message") or "").strip()
+
+
+def _answered_q_ids(notes: list[dict]) -> set[str]:
+    """Q: note ids already answered, read from the marker on prior A: notes."""
+    done: set[str] = set()
+    for n in notes:
+        t = _text(n)
+        if t.startswith(A_PREFIX):
+            m = MARKER_RE.search(t)
+            if m:
+                done.add(m.group(1))
+    return done
+
+
+def pending_questions(notes: list[dict]) -> list[dict]:
+    """Q: notes with no matching A: note yet, oldest first."""
+    answered = _answered_q_ids(notes)
+    out = []
+    for n in notes:
+        if _text(n).startswith(Q_PREFIX) and str(n.get("id")) not in answered:
+            out.append(n)
+    out.sort(key=lambda n: n.get("created_at") or n.get("created") or "")
+    return out
+
+
+def _record_context(api: Sift, uuid: str, notes: list[dict]) -> str:
+    """Compact, factual context block for the model: record fields + open tasks
+    + recent notes. No fabrication; only what DataSift returns."""
+    lines: list[str] = []
+    try:
+        rec = api.get_property(uuid)
+        addr = rec.get("property_address") or rec.get("address") or ""
+        status = rec.get("status") or rec.get("lead_status") or ""
+        lines.append(f"RECORD: {uuid}")
+        if addr:
+            lines.append(f"property_address (FACT): {addr}")
+        if status:
+            lines.append(f"status (FACT): {status}")
+        for k in ("city", "state", "zip", "owner_name", "notice_type", "county"):
+            v = rec.get(k)
+            if v:
+                lines.append(f"{k} (FACT): {v}")
+    except SiftError as e:
+        lines.append(f"record fields unavailable: {e}")
+    try:
+        tks = api.tasks(uuid, max_rows=20)
+        if tks:
+            lines.append("OPEN TASKS:")
+            for t in tks[:20]:
+                title = t.get("title") or t.get("name") or ""
+                due = t.get("due_date") or t.get("due") or ""
+                lines.append(f"  - {title} (due {due})")
+    except SiftError:
+        pass
+    recent = [f"  - {_text(n)[:400]}" for n in notes[:15] if _text(n)]
+    if recent:
+        lines.append("RECENT NOTES (newest first):")
+        lines.extend(recent)
+    return "\n".join(lines)
+
+
+def answer_one(api: Sift, orc: OpenRouterClient, brain: str, uuid: str,
+               q_note: dict, *, dry_run: bool) -> dict:
+    """Draft and (unless dry_run) post ONE A: note for one Q: note."""
+    q_id = str(q_note.get("id"))
+    q_text = _text(q_note)
+    notes = api.messages(uuid, max_rows=100)
+
+    # Re-check dedupe right before writing (another run may have answered it).
+    if q_id in _answered_q_ids(notes):
+        log_event(LOG, "qa_already_answered", uuid=uuid, q_id=q_id)
+        return {"uuid": uuid, "q_id": q_id, "skipped": "already_answered"}
+
+    context = _record_context(api, uuid, notes)
+    system = (brain + "\n\n"
+              "You are drafting an internal note, never a seller message. "
+              "Label every claim FACT / SELLER SAID / ESTIMATE / MISSING. "
+              "Never invent comps, values, repairs or history; unknown = MISSING. "
+              "Output EXACTLY this shape:\n"
+              "A: (AI draft)\n"
+              "<one-line answer>\n"
+              "What we know:\n"
+              "- <item> [FACT|SELLER SAID|ESTIMATE|MISSING]\n"
+              "Next step: <one step>\n"
+              "Needs Kaycie? No   (or: Yes: <what>, <why>, <by when>)")
+    user = f"Rahaf's question:\n{q_text}\n\nRecord context:\n{context}"
+
+    try:
+        draft = orc.complete("qa_note",
+                             [{"role": "system", "content": system},
+                              {"role": "user", "content": user}],
+                             max_tokens=700).strip()
+    except SpendCapReached as e:
+        log_event(LOG, "qa_spend_cap", uuid=uuid, q_id=q_id, detail=str(e))
+        return {"uuid": uuid, "q_id": q_id, "error": "spend_cap"}
+
+    if not draft.startswith(A_PREFIX):
+        draft = A_PREFIX + "\n" + draft
+    note = f"{draft}\n\n[ai-qa re:{q_id}]"
+
+    if dry_run:
+        log_event(LOG, "qa_dry_run", uuid=uuid, q_id=q_id, chars=len(note))
+        return {"uuid": uuid, "q_id": q_id, "dry_run": True, "draft": note}
+
+    api.add_note(uuid, note)
+    log_event(LOG, "qa_posted", uuid=uuid, q_id=q_id, chars=len(note))
+    return {"uuid": uuid, "q_id": q_id, "posted": True}
+
+
+def process_record(api: Sift, orc: OpenRouterClient, brain: str, uuid: str,
+                   *, dry_run: bool) -> list[dict]:
+    """Answer every pending Q: on one record (one A: note each, dedup-safe)."""
+    notes = api.messages(uuid, max_rows=100)
+    results = []
+    for q in pending_questions(notes):
+        results.append(answer_one(api, orc, brain, uuid, q, dry_run=dry_run))
+    return results

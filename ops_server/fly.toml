@@ -1,0 +1,38 @@
+# Fly.io app config for the Bluetail ops server.
+# App name is fixed so Kaycie can configure the Chat webhook + URLs in one sitting
+# (CEO-1218-SATSETUP): https://bluetail-ops.fly.dev , webhook .../chat
+app = "bluetail-ops"
+primary_region = "den"   # Denver — closest Fly region to MT; adjust at deploy if needed
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  RUN_STATE_DIR = "/data/ops_runs"
+  # RUN_AGAINST_SELLERS is deliberately NOT set here (defaults to dry). It is
+  # flipped to "1" only after the Saturday demo, via `fly secrets set` / env.
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"     # scale to zero when idle -> keeps Fly cost near the floor
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.checks.health]
+    method = "get"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+
+# Small persistent volume for run-locks / slot markers (no-duplicate-runs across
+# restarts). Created once at deploy: `fly volumes create ops_data --size 1 -r den`.
+[[mounts]]
+  source = "ops_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

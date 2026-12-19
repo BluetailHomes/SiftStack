@@ -1,0 +1,76 @@
+# Deploy the Bluetail ops server to Fly.io.
+#
+# CEO-1218-SATSETUP / e8 scaffolding conditions:
+#   * workflow_dispatch ONLY — no schedule, no push trigger. It never runs itself.
+#   * Never echoes or prints a secret: no `set -x`; secret values reach flyctl
+#     over stdin (heredoc), never on a command line or in a log.
+#   * Touches no other workflow and no *_LIVE variable.
+#   * 69 only triggers this run; GitHub injects the repo secrets into the runner;
+#     69 never sees a raw secret value.
+#
+# Secrets this reads (added by Kaycie in her setup session, as GitHub Actions
+# repo secrets): FLY_API_TOKEN, OPENROUTER_API_KEY, GOOGLE_CHAT_SA_JSON_B64,
+# CHAT_SHARED_SECRET, OPS_RUN_TOKEN. REISIFT_API_KEY already exists and is reused.
+name: fly-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage_only:
+        description: "Stage secrets but do NOT deploy (dry check)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fly-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Create app and volume (idempotent)
+        working-directory: ops_server
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          flyctl apps create bluetail-ops || true
+          flyctl volumes list -a bluetail-ops | grep -q ops_data \
+            || flyctl volumes create ops_data --size 1 -r den -a bluetail-ops -y
+
+      - name: Stage runtime secrets (values via stdin, never printed)
+        working-directory: ops_server
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GOOGLE_CHAT_SA_JSON_B64: ${{ secrets.GOOGLE_CHAT_SA_JSON_B64 }}
+          CHAT_SHARED_SECRET: ${{ secrets.CHAT_SHARED_SECRET }}
+          OPS_RUN_TOKEN: ${{ secrets.OPS_RUN_TOKEN }}
+        run: |
+          # Heredoc keeps every value off the command line; no `set -x` here, so
+          # nothing is echoed. flyctl masks nothing, but the values never print.
+          # Unquoted delimiter so the env vars expand into flyctl's stdin. With no
+          # `set -x`, the expanded values are never echoed to the log.
+          flyctl secrets import --stage -a bluetail-ops >/dev/null <<EOF_ENV
+          REISIFT_API_KEY=${REISIFT_API_KEY}
+          OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+          GOOGLE_CHAT_SA_JSON_B64=${GOOGLE_CHAT_SA_JSON_B64}
+          CHAT_SHARED_SECRET=${CHAT_SHARED_SECRET}
+          OPS_RUN_TOKEN=${OPS_RUN_TOKEN}
+          EOF_ENV
+
+      - name: Deploy
+        if: ${{ inputs.stage_only != true }}
+        working-directory: ops_server
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy --remote-only -a bluetail-ops
