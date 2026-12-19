@@ -1,0 +1,112 @@
+# Deploy the Bluetail ops server to Fly.io.
+#
+# CEO-1218-SATSETUP / e8 scaffolding conditions:
+#   * workflow_dispatch ONLY — no schedule, no push trigger. It never runs itself.
+#   * Never echoes or prints a secret: no `set -x`; secret values reach flyctl
+#     over stdin (heredoc), never on a command line or in a log.
+#   * Touches no other workflow and no *_LIVE variable.
+#   * 69 only triggers this run; GitHub injects the repo secrets into the runner;
+#     69 never sees a raw secret value.
+#
+# Secrets Kaycie creates (4): FLY_API_TOKEN, OPENROUTER_API_KEY,
+# GOOGLE_CHAT_ACQUISITIONS_WEBHOOK_URL (the incoming-webhook URL for the
+# Acquisitions Teammate Space), and OPS_BRAIN_B64 (75's brain file, base64,
+# delivered as a secret per CEO-1219-BRAINSECRET — never committed, never on a
+# command line). REISIFT_API_KEY already exists and is reused.
+#
+# Keyless Chat (e8, 2026-12-19): NO service-account key. Inbound Chat auth is
+# Google's signed JWT verified against Google's public certs (no app credentials
+# needed); the Fly monitors post OUTBOUND through the Acquisitions Space webhook.
+# So this workflow stages GOOGLE_CHAT_ACQUISITIONS_WEBHOOK_URL and never touches
+# GOOGLE_CHAT_WEBHOOK_URL (that secret drives the texting-response Space and its
+# workflows, which stay unchanged) or any service-account JSON.
+#
+# Not typed by anyone (CEO-1219-FLYCOST hardening): this step generates
+# CHAT_SHARED_SECRET and OPS_RUN_TOKEN with `openssl rand` and stages them
+# straight to Fly. They never print, are never held outside the Fly machine, and
+# rotate on each deploy. Real inbound Chat auth is Google's signed JWT
+# (CHAT_VERIFY=1, wired for Monday); the generated CHAT_SHARED_SECRET is only a
+# defense-in-depth gate so /chat is never open.
+name: fly-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage_only:
+        description: "Stage secrets but do NOT deploy (dry check)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fly-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Create app and volume (guarded, idempotent)
+        working-directory: ops_server
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          # CEO-1219-FLYCOST: do NOT blind-create. Create the app only when it is
+          # genuinely absent, so a config/name drift can never silently spin up a
+          # second billable app. Once bluetail-ops exists this branch is skipped
+          # every run. (Full removal of the create path is a one-line follow-up
+          # after the first successful deploy confirms the app is live.)
+          if flyctl status -a bluetail-ops >/dev/null 2>&1; then
+            echo "app bluetail-ops already exists - skipping create"
+          else
+            echo "app bluetail-ops not found - creating it once"
+            flyctl apps create bluetail-ops
+          fi
+          flyctl volumes list -a bluetail-ops | grep -q ops_data \
+            || flyctl volumes create ops_data --size 1 -r den -a bluetail-ops -y
+
+      - name: Stage runtime secrets (values via stdin, never printed)
+        working-directory: ops_server
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          REISIFT_API_KEY: ${{ secrets.REISIFT_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          # Incoming-webhook URL for the Acquisitions Teammate Space (outbound Fly
+          # alerts only). NEVER GOOGLE_CHAT_WEBHOOK_URL (the texting Space).
+          GOOGLE_CHAT_ACQUISITIONS_WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_ACQUISITIONS_WEBHOOK_URL }}
+          # 75's brain, base64 (CEO-1219-BRAINSECRET). app.brain() prefers this,
+          # decodes in-memory, writes no file. GitHub masks it; stdin only.
+          OPS_BRAIN_B64: ${{ secrets.OPS_BRAIN_B64 }}
+        run: |
+          # No `set -x` anywhere in this step, so no value below is ever echoed.
+          #
+          # CHAT_SHARED_SECRET and OPS_RUN_TOKEN are generated here, never typed
+          # by anyone. openssl writes to a var, not the log. They rotate each
+          # deploy; the single in-Fly app process reads them live from its own env,
+          # so there is no external holder to keep in sync.
+          CHAT_SHARED_SECRET="$(openssl rand -hex 32)"
+          OPS_RUN_TOKEN="$(openssl rand -hex 32)"
+          # Heredoc keeps every value off the command line. Unquoted delimiter so the
+          # shell vars expand into flyctl's stdin; with no `set -x`, none are echoed.
+          flyctl secrets import --stage -a bluetail-ops >/dev/null <<EOF_ENV
+          REISIFT_API_KEY=${REISIFT_API_KEY}
+          OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+          GOOGLE_CHAT_ACQUISITIONS_WEBHOOK_URL=${GOOGLE_CHAT_ACQUISITIONS_WEBHOOK_URL}
+          CHAT_SHARED_SECRET=${CHAT_SHARED_SECRET}
+          OPS_RUN_TOKEN=${OPS_RUN_TOKEN}
+          OPS_BRAIN_B64=${OPS_BRAIN_B64}
+          EOF_ENV
+
+      - name: Deploy
+        if: ${{ inputs.stage_only != true }}
+        working-directory: ops_server
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy --remote-only -a bluetail-ops
