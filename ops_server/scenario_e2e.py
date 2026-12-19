@@ -140,8 +140,10 @@ def run_scenarios(orc, brain_text: str, *, api=None) -> dict:
 
     def _ask(question: str, context: str = "") -> str:
         messages = build_messages(brain_text, question, context)
+        # Keep identical to the /chat prod path (see app.py): 2000-token
+        # budget so the reasoning model has room for reasoning + answer.
         return orc.complete("acquisitions_brain", messages,
-                            max_tokens=900, timeout=22.0)
+                            max_tokens=2000, timeout=22.0)
 
     # Synthetic scenarios (no DataSift read).
     for sc in SCENARIOS:

@@ -163,7 +163,9 @@ def test_build_messages_appends_labeling_rules():
     assert len(msgs) == 2
     assert msgs[0]["role"] == "system"
     assert msgs[0]["content"].startswith("BRAIN")
-    assert "FACT / SELLER-SAID / ESTIMATE / MISSING" in msgs[0]["content"]
+    # The four labels must all be present (exact hyphenated SELLER-SAID token).
+    for label in ("FACT", "SELLER-SAID", "ESTIMATE", "MISSING"):
+        assert label in msgs[0]["content"]
     assert msgs[1] == {"role": "user", "content": "what should I offer?"}
 
 

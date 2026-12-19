@@ -366,4 +366,18 @@ class OpenRouterClient:
         choices = data.get("choices") or []
         if not choices:
             raise RuntimeError("OpenRouter returned no choices")
-        return (choices[0].get("message") or {}).get("content", "") or ""
+        choice = choices[0]
+        content = (choice.get("message") or {}).get("content", "") or ""
+        # Fail closed on an empty answer. A reasoning model can spend the whole
+        # completion budget on internal reasoning and return empty visible
+        # content (finish_reason == "length"); returning "" would silently ship
+        # a blank teammate reply. Surface it instead of hiding it.
+        if not content.strip():
+            finish = choice.get("finish_reason")
+            log_event(LOG, "openrouter_empty_content", task=task, tier=tier,
+                      model=used_model, finish_reason=finish,
+                      completion_tokens=usage.get("completion_tokens"))
+            raise RuntimeError(
+                f"OpenRouter returned empty content (finish_reason={finish!r}); "
+                "raise max_tokens")
+        return content
