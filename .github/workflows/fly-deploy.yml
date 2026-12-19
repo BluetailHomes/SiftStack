@@ -37,9 +37,9 @@ on:
         type: boolean
         default: false
       region:
-        description: "Fly region code for the ops_data volume (must be a valid code from `fly platform regions`)"
+        description: "Fly region code for the ops_data volume (must be a valid code from `fly platform regions`; this account: sin,nrt,fra,lhr,iad,sjc)"
         type: string
-        default: dfw
+        default: sjc
 
 permissions:
   contents: read

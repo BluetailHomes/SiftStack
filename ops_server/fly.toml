@@ -2,9 +2,11 @@
 # App name is fixed so Kaycie can configure the Chat webhook + URLs in one sitting
 # (CEO-1218-SATSETUP): https://bluetail-ops.fly.dev , webhook .../chat
 app = "bluetail-ops"
-primary_region = "dfw"   # Dallas — nearest consolidated region to MT. Denver (den) is
-                         # retired under Fly's 2027 region consolidation (announced 2026-12-10);
-                         # creating in den now fails "region den not found".
+primary_region = "sjc"   # San Jose, CA — closest North American region to MT that
+                         # survives Fly's region consolidation. This account now has
+                         # only 6 regions (sin, nrt, fra, lhr, iad, sjc); Denver (den)
+                         # and Dallas (dfw) are both retired ("region ... not found").
+                         # Confirmed from `flyctl platform regions` on the deploy runner.
 
 [build]
   dockerfile = "Dockerfile"
@@ -52,7 +54,7 @@ primary_region = "dfw"   # Dallas — nearest consolidated region to MT. Denver 
     grace_period = "10s"
 
 # Small persistent volume for run-locks / slot markers (no-duplicate-runs across
-# restarts). Created once at deploy: `fly volumes create ops_data --size 1 -r dfw`.
+# restarts). Created once at deploy: `fly volumes create ops_data --size 1 -r sjc`.
 [[mounts]]
   source = "ops_data"
   destination = "/data"
