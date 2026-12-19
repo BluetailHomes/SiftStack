@@ -27,7 +27,8 @@ from __future__ import annotations
 import re
 
 from logging_config import get_logger, log_event
-from openrouter_client import OpenRouterClient, SpendCapReached
+from openrouter_client import (AIUnavailable, OpenRouterClient, SpendCapReached,
+                               redact)
 from sift_client import Sift, SiftError
 
 LOG = get_logger("ops.qa")
@@ -105,6 +106,14 @@ def answer_one(api: Sift, orc: OpenRouterClient, brain: str, uuid: str,
     """Draft and (unless dry_run) post ONE A: note for one Q: note."""
     q_id = str(q_note.get("id"))
     q_text = _text(q_note)
+
+    # Fail closed with no brain (e8 item 3b): no brain = no standards, so never
+    # draft. Post nothing and do NOT mark the Q: answered, so a later run with a
+    # brain loaded retries. Mirrors the /chat no-brain guard.
+    if not (brain or "").strip():
+        log_event(LOG, "qa_no_brain", uuid=uuid, q_id=q_id)
+        return {"uuid": uuid, "q_id": q_id, "error": "no_brain"}
+
     notes = api.messages(uuid, max_rows=100)
 
     # Re-check dedupe right before writing (another run may have answered it).
@@ -113,6 +122,13 @@ def answer_one(api: Sift, orc: OpenRouterClient, brain: str, uuid: str,
         return {"uuid": uuid, "q_id": q_id, "skipped": "already_answered"}
 
     context = _record_context(api, uuid, notes)
+    # Minimize + redact before the prompt leaves the box (CEO-1219-ORCONFIG #6).
+    # qa_note is a CONFIDENTIAL task: it routes ZDR-only, but we still strip
+    # identifiers the model doesn't need. Collect explicit owner names so the
+    # redactor can replace them, then scrub phones / emails / street numbers.
+    names = re.findall(r"owner_name \(FACT\): (.+)", context)
+    context = redact(context, names=names)
+    q_text_safe = redact(q_text, names=names)
     system = (brain + "\n\n"
               "You are drafting an internal note, never a seller message. "
               "Label every claim FACT / SELLER SAID / ESTIMATE / MISSING. "
@@ -124,13 +140,20 @@ def answer_one(api: Sift, orc: OpenRouterClient, brain: str, uuid: str,
               "- <item> [FACT|SELLER SAID|ESTIMATE|MISSING]\n"
               "Next step: <one step>\n"
               "Needs Kaycie? No   (or: Yes: <what>, <why>, <by when>)")
-    user = f"Rahaf's question:\n{q_text}\n\nRecord context:\n{context}"
+    user = f"Rahaf's question:\n{q_text_safe}\n\nRecord context:\n{context}"
 
     try:
         draft = orc.complete("qa_note",
                              [{"role": "system", "content": system},
                               {"role": "user", "content": user}],
                              max_tokens=700).strip()
+    except AIUnavailable as e:
+        # Fail closed: no ZDR endpoint for this confidential answer. Post nothing
+        # and do NOT mark the Q: answered, so a later run retries once AI is back.
+        # Never retry on a non-ZDR model. Rahaf is told to ask 75 via the balance
+        # monitor's Rahaf warning + 75's standing Q:/A: fallback.
+        log_event(LOG, "qa_ai_unavailable", uuid=uuid, q_id=q_id, detail=str(e))
+        return {"uuid": uuid, "q_id": q_id, "error": "ai_unavailable"}
     except SpendCapReached as e:
         log_event(LOG, "qa_spend_cap", uuid=uuid, q_id=q_id, detail=str(e))
         return {"uuid": uuid, "q_id": q_id, "error": "spend_cap"}

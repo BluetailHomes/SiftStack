@@ -24,8 +24,10 @@ No secret is ever logged.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import urllib.request
 from pathlib import Path
 
 from flask import Flask, jsonify, request
@@ -49,6 +51,46 @@ def brain() -> str:
     return _BRAIN_CACHE.get(path, "")
 
 
+def brain_sha256() -> str:
+    """First 12 hex chars of the loaded brain's sha256, or "" if no brain.
+
+    Lets the 16:30 report confirm the deployed brain is byte-for-byte 75's final
+    file (e8 item 3a): /health prints this and 75 compares it to
+    `sha256sum chat_brain_75.md`.
+    """
+    text = brain()
+    if not text:
+        return ""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+# Brain-missing is a deploy/config fault, not a model outage. Fire ONE alert to
+# the Acquisitions Space per process so a wired-up but brain-less server is seen
+# fast, without spamming the Space on every Chat request.
+_BRAIN_ALERT_SENT = False
+
+
+def _acq_alert(text: str) -> None:
+    """Post one line to the Acquisitions Space webhook if wired; never raises.
+
+    Reads GOOGLE_CHAT_ACQUISITIONS_WEBHOOK_URL ONLY (e8, 2026-12-19) so an ops
+    alert never lands in the texting Space (GOOGLE_CHAT_WEBHOOK_URL).
+    """
+    url = os.environ.get("GOOGLE_CHAT_ACQUISITIONS_WEBHOOK_URL", "")
+    if not url:
+        return
+    try:
+        data = json.dumps({"text": text}).encode()
+        req = urllib.request.Request(
+            url, data=data, method="POST",
+            headers={"Content-Type": "application/json",
+                     "User-Agent": "SiftStack ops_server/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            r.read()
+    except Exception as e:  # noqa: BLE001 - alerting must never crash a request
+        log_event(LOG, "acq_alert_failed", error=type(e).__name__)
+
+
 def _orc() -> OpenRouterClient:
     return OpenRouterClient()
 
@@ -60,6 +102,7 @@ def health():
         "ok": True,
         "app": "bluetail-ops",
         "brain_loaded": bool(brain()),
+        "brain_sha256": brain_sha256(),  # first 12 hex; must match 75's file
         "run_against_sellers": RUN_AGAINST_SELLERS,  # False until Saturday
         "openrouter_key": bool(os.environ.get("OPENROUTER_API_KEY")),
         "datasift_key": bool(os.environ.get("REISIFT_API_KEY")),
@@ -224,8 +267,17 @@ def chat():
 
     sys_prompt = brain()
     if not sys_prompt:
-        return _chat_reply("My brain file isn't loaded yet, so I won't guess. "
-                           "Ping 69/75 to finish setup.", addon=addon)
+        # Fail closed (e8 item 3b): with no brain there are no standards, so we
+        # never answer substantively. Same wording as a model outage, plus a
+        # one-time Space alert because a brain-less server is a deploy fault.
+        global _BRAIN_ALERT_SENT
+        log_event(LOG, "chat_no_brain", run_id=run_id)
+        if not _BRAIN_ALERT_SENT:
+            _BRAIN_ALERT_SENT = True
+            _acq_alert("⚠️ ops_server has NO brain file loaded "
+                       "(OPS_BRAIN_PATH missing/empty) - the acquisitions "
+                       "teammate is failing closed. 69/75 to redeploy.")
+        return _chat_reply(AI_UNAVAILABLE_MSG, addon=addon)
     sys_prompt += ("\n\nYou are answering a teammate in Google Chat, never a "
                    "seller. Be substantive and specific. Label every claim "
                    "FACT / SELLER-SAID / ESTIMATE / MISSING. Never invent comps, "

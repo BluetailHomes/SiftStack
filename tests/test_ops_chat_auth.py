@@ -220,3 +220,54 @@ def test_chat_classic_fallback_plain_text(client):
 def test_chat_unauthorized_without_secret(client):
     r = client.post("/chat", json={"chat": {"messagePayload": {"message": {}}}})
     assert r.status_code == 401
+
+
+# ----------------------------------------------------- no-brain fail-closed
+def test_chat_no_brain_fails_closed_and_alerts_once(monkeypatch):
+    """With no brain, /chat must return the AI_UNAVAILABLE_MSG (never a model
+    answer) and fire exactly one Acquisitions-Space alert per process."""
+    monkeypatch.setenv("CHAT_VERIFY", "0")
+    monkeypatch.setenv("CHAT_SHARED_SECRET", "test-secret")
+    monkeypatch.setattr(app_mod, "brain", lambda: "")  # no brain loaded
+    monkeypatch.setattr(app_mod, "_BRAIN_ALERT_SENT", False, raising=False)
+
+    def _orc_must_not_run():
+        pytest.fail("the model must not be called when the brain is missing")
+
+    monkeypatch.setattr(app_mod, "_orc", _orc_must_not_run)
+
+    alerts = []
+    monkeypatch.setattr(app_mod, "_acq_alert", lambda t: alerts.append(t))
+
+    app_mod.app.testing = True
+    c = app_mod.app.test_client()
+    body = {"chat": {"messagePayload": {"message": {
+        "text": "what should I offer?", "sender": {"displayName": "Rahaf"}}}}}
+
+    r1 = c.post("/chat", json=body, headers=_HDR)
+    msg1 = r1.get_json()["hostAppDataAction"]["chatDataAction"][
+        "createMessageAction"]["message"]["text"]
+    assert msg1 == app_mod.AI_UNAVAILABLE_MSG
+    r2 = c.post("/chat", json=body, headers=_HDR)  # second request
+    assert r2.status_code == 200
+    assert len(alerts) == 1  # alert fires once per process, not per request
+    assert "NO brain" in alerts[0]
+
+
+def test_brain_sha256_matches_and_empty(monkeypatch):
+    import hashlib
+    monkeypatch.setattr(app_mod, "brain", lambda: "hello brain")
+    assert app_mod.brain_sha256() == hashlib.sha256(
+        b"hello brain").hexdigest()[:12]
+    monkeypatch.setattr(app_mod, "brain", lambda: "")
+    assert app_mod.brain_sha256() == ""
+
+
+def test_health_reports_brain_sha256(monkeypatch):
+    monkeypatch.setattr(app_mod, "brain", lambda: "hello brain")
+    app_mod.app.testing = True
+    c = app_mod.app.test_client()
+    data = c.get("/health").get_json()
+    assert data["brain_loaded"] is True
+    assert data["brain_sha256"] == app_mod.brain_sha256()
+    assert len(data["brain_sha256"]) == 12
