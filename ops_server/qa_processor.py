@@ -92,6 +92,15 @@ def _record_context(api: Sift, uuid: str, notes: list[dict]) -> str:
                 title = t.get("title") or t.get("name") or ""
                 due = t.get("due_date") or t.get("due") or ""
                 lines.append(f"  - {title} (due {due})")
+                # Render the task's full notes body too, not just its title.
+                # Rahaf's negotiation limits and channel rules live in the task
+                # note (e.g. "YOUR LIMIT IS $72,000"), so a title-only render
+                # dropped the one fact the answer needed (Bug B). No truncation:
+                # tasks are short team-authored instructions, and the whole
+                # block is phone/email/street-number redacted at line 130.
+                note = (t.get("notes") or t.get("note") or "").strip()
+                if note:
+                    lines.append(f"      note (FACT): {note}")
     except SiftError:
         pass
     recent = [f"  - {_text(n)[:400]}" for n in notes[:15] if _text(n)]
@@ -146,7 +155,7 @@ def answer_one(api: Sift, orc: OpenRouterClient, brain: str, uuid: str,
         draft = orc.complete("qa_note",
                              [{"role": "system", "content": system},
                               {"role": "user", "content": user}],
-                             max_tokens=700).strip()
+                             max_tokens=2000).strip()
     except AIUnavailable as e:
         # Fail closed: no ZDR endpoint for this confidential answer. Post nothing
         # and do NOT mark the Q: answered, so a later run retries once AI is back.
