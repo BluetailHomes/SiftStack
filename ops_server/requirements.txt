@@ -1,2 +1,7 @@
 Flask==3.0.3
 gunicorn==22.0.0
+# Keyless Google Chat inbound auth: verify the Chat-signed JWT against Google's
+# public x509 certs. Needs no service-account key. google.auth.transport.requests
+# pulls in `requests`, so both are pinned here.
+google-auth==2.38.0
+requests==2.32.3

@@ -171,8 +171,13 @@ def assess(now: datetime | None = None) -> dict:
 
 
 def _chat_post(text: str) -> None:
-    """Post one line to the Chat Space webhook if it's wired; never raises."""
-    url = os.environ.get("GOOGLE_CHAT_WEBHOOK_URL", "")
+    """Post one line to the Acquisitions Space webhook if it's wired; never raises.
+
+    Reads GOOGLE_CHAT_ACQUISITIONS_WEBHOOK_URL ONLY (e8, 2026-12-19): the
+    separate GOOGLE_CHAT_WEBHOOK_URL carries texting-response notifications, so
+    a Fly alert must never land in the texting Space.
+    """
+    url = os.environ.get("GOOGLE_CHAT_ACQUISITIONS_WEBHOOK_URL", "")
     if not url:
         return
     try:

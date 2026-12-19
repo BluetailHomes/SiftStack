@@ -37,6 +37,7 @@ from job_runner import RUN_AGAINST_SELLERS, run_job
 from logging_config import get_logger, log_event, new_run_id
 from openrouter_client import (AI_UNAVAILABLE_MSG, AITimeout, AIUnavailable,
                                CallCapReached, OpenRouterClient, SpendCapReached)
+from teammate import build_messages, retrieve_context
 
 LOG = get_logger("ops.app")
 app = Flask(__name__)
@@ -301,21 +302,18 @@ def chat():
                        "(OPS_BRAIN_PATH missing/empty) - the acquisitions "
                        "teammate is failing closed. 69/75 to redeploy.")
         return _chat_reply(AI_UNAVAILABLE_MSG, addon=addon)
-    sys_prompt += ("\n\nYou are answering a teammate in Google Chat, never a "
-                   "seller. Be substantive and specific. Label every claim "
-                   "FACT / SELLER-SAID / ESTIMATE / MISSING. Never invent comps, "
-                   "values, repairs or history; unknown = MISSING. If you need a "
-                   "record read you don't have, say exactly what to pull.")
+    # Live DataSift retrieval (e8 item A): if the question names a record uuid,
+    # pull it read-only and attach a FACT block so the answer is about the real
+    # record. No uuid / no key / read error -> no block, and the brain tells the
+    # teammate what to pull. retrieve_context never raises and logs no field data.
+    context = retrieve_context(text, log=LOG, run_id=run_id)
+    messages = build_messages(sys_prompt, text, context)
     try:
         # Google Chat drops the sync reply after ~30s. The ZDR primary +
         # server-side ZDR fallback are one HTTP call, so one urlopen timeout
         # bounds the whole thing; 22s leaves headroom inside the window.
         answer = _orc().complete(
-            "acquisitions_brain",
-            [{"role": "system", "content": sys_prompt},
-             {"role": "user", "content": text}],
-            max_tokens=900,
-            timeout=22.0)
+            "acquisitions_brain", messages, max_tokens=900, timeout=22.0)
     except AITimeout:
         # The call never relaxed off ZDR; it just didn't finish in time. Tell
         # the teammate to retry rather than drop a non-ZDR answer or fail hard.
@@ -364,6 +362,13 @@ def run():
         from key_expiry_monitor import key_expiry_monitor_job  # read-only, no secret
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")  # once per UTC day
         return jsonify(run_job("key_expiry_monitor", key_expiry_monitor_job, slot=day))
+    if job == "scenario_e2e":
+        # e8 item B: run the teammate scenarios through the live brain+retrieval.
+        # slot=None so it can re-run on demand. The full results (with answers)
+        # come back in THIS HTTP body for the workflow to encrypt; run_job logs
+        # no payload, so nothing sensitive reaches the Fly log.
+        from scenario_e2e import scenario_e2e_job
+        return jsonify(run_job("scenario_e2e", scenario_e2e_job, slot=None))
     return jsonify({"error": f"unknown job {job!r}"}), 400
 
 

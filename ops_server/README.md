@@ -25,10 +25,12 @@ dry) and the first test is on an internal record.
 - `REISIFT_API_KEY` — DataSift (reused existing repo secret)
 - `OPENROUTER_API_KEY` — OpenRouter (HARD cap lives on the OpenRouter account)
 - `OPENROUTER_SOFT_CAP_USD` — in-process soft guard (default 90)
-- `GOOGLE_CHAT_SA_JSON_B64` — base64 of the Chat service-account JSON (single line so it imports cleanly; app base64-decodes)
-- `CHAT_SHARED_SECRET` — gates `/chat` until Google JWT verification is wired (`CHAT_VERIFY=1`, `CHAT_PROJECT_NUMBER`)
+- `GOOGLE_CHAT_ACQUISITIONS_WEBHOOK_URL` — outbound webhook for the Acquisitions Teammate Space. The ops monitors (balance/cost/key-expiry) post here only. **Never** reuse `GOOGLE_CHAT_WEBHOOK_URL` (the existing texting-response Space) — a Fly alert must not land in the texting Space.
+- `CHAT_SHARED_SECRET` — gates `/chat` until Google JWT verification is wired (`CHAT_VERIFY=1`, `CHAT_PROJECT_NUMBER`). Inbound Chat auth is **keyless**: the Chat-signed JWT is verified against Google's public x509 certs (no service-account key is stored anywhere).
+- `CHAT_PROJECT_NUMBER` — Google Cloud project number (JWT audience), set in `fly.toml` `[env]`
 - `OPS_RUN_TOKEN` — gates `/run`
-- `OPS_BRAIN_PATH` — path to 75's brain file inside the image (brain is gitignored; baked/mounted at deploy, never committed)
+- `OPS_BRAIN_B64` — **preferred** brain delivery (CEO-1219-BRAINSECRET): 75's brain file, base64, staged as a Fly secret from the GitHub secret of the same name. `app.brain()` prefers it, decodes in memory, and writes no file. The brain is never committed (it lives under the gitignored/pre-commit-blocked `output/`). A bad/empty value makes `brain()` return empty and the server fail closed (sends nothing).
+- `OPS_BRAIN_PATH` — fallback brain delivery: path to a brain file inside the image/volume, used only when `OPS_BRAIN_B64` is unset.
 - `QA_SCAN_UUIDS` — comma-separated record ids for the Q:/A: pilot (internal records first)
 - `RUN_AGAINST_SELLERS` — unset/`0` = dry (default). Set to `1` only after the Saturday demo.
 
@@ -42,6 +44,19 @@ dry) and the first test is on an internal record.
    - `flyctl deploy --remote-only`
 3. Point the Google Chat app webhook at `https://bluetail-ops.fly.dev/chat`.
 
+## Brain update runbook (CEO-1219-BRAINSECRET)
+When 75 ships a new brain file, rotate the secret — never commit the brain, never
+put it on a command line:
+1. **Set the secret from the file (piped, never echoed):**
+   `base64 -w0 output/revenue_75/<date>/chat_brain_75.md | gh secret set OPS_BRAIN_B64`
+   (On macOS: `base64 -i <file> | tr -d '\n' | gh secret set OPS_BRAIN_B64`.)
+2. **Redeploy:** trigger the **fly-deploy** workflow (`workflow_dispatch`). The
+   stage step imports `OPS_BRAIN_B64` to Fly over stdin; the new brain loads in
+   memory on the next machine start.
+3. **Hash check:** `curl -s https://bluetail-ops.fly.dev/health` and confirm
+   `brain_sha256` equals the first 12 hex of `sha256sum <the brain file>`. If it
+   does not match, **stop** — the deploy did not pick up the new brain.
+
 ## Undo / rollback
 - **Stop serving immediately:** `flyctl apps suspend bluetail-ops` (resume with
   `flyctl apps resume bluetail-ops`). Suspending halts all machines; no DataSift
@@ -53,5 +68,8 @@ dry) and the first test is on an internal record.
 - **Revert the code:** this directory and `.github/workflows/fly-deploy.yml` are
   the only additions; `git revert <merge-commit>` removes them with no effect on
   any existing job (scrapers, pm-texts, weekly-topup, am-start are untouched).
-- **Secrets:** deleting the five GitHub repo secrets + `flyctl apps destroy`
-  leaves no credential behind on Fly.
+- **Secrets:** deleting the GitHub repo secrets (`FLY_API_TOKEN`,
+  `OPENROUTER_API_KEY`, `GOOGLE_CHAT_ACQUISITIONS_WEBHOOK_URL`, `OPS_BRAIN_B64`;
+  `REISIFT_API_KEY` is reused and stays) + `flyctl apps destroy` leaves no
+  credential behind on Fly. No Chat service-account key exists to revoke (inbound
+  auth is keyless).
