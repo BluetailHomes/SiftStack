@@ -271,3 +271,30 @@ def test_health_reports_brain_sha256(monkeypatch):
     assert data["brain_loaded"] is True
     assert data["brain_sha256"] == app_mod.brain_sha256()
     assert len(data["brain_sha256"]) == 12
+
+
+def test_brain_b64_env_loads_and_is_crlf_stable(monkeypatch):
+    """OPS_BRAIN_B64 delivery (Fly secret) decodes to brain text; the sha256
+    is identical whether the source bytes were LF or CRLF, so /health can
+    confirm the deployed brain matches 75's final file regardless of newlines."""
+    import base64 as _b64
+    import hashlib
+    text = "line one\nline two\n"
+    app_mod._BRAIN_CACHE.clear()
+    monkeypatch.delenv("OPS_BRAIN_PATH", raising=False)
+    monkeypatch.setenv("OPS_BRAIN_B64", _b64.b64encode(text.encode()).decode())
+    assert app_mod.brain() == text
+    expected = hashlib.sha256(text.encode()).hexdigest()[:12]
+    assert app_mod.brain_sha256() == expected
+    # CRLF source bytes -> same normalized text and sha (universal-newline parity)
+    app_mod._BRAIN_CACHE.clear()
+    crlf = text.replace("\n", "\r\n").encode()
+    monkeypatch.setenv("OPS_BRAIN_B64", _b64.b64encode(crlf).decode())
+    assert app_mod.brain() == text
+    assert app_mod.brain_sha256() == expected
+    # bad base64 fails closed (empty brain), never raises
+    app_mod._BRAIN_CACHE.clear()
+    monkeypatch.setenv("OPS_BRAIN_B64", "not-valid-base64!!!")
+    assert app_mod.brain() == ""
+    assert app_mod.brain_sha256() == ""
+    app_mod._BRAIN_CACHE.clear()

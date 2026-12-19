@@ -24,6 +24,7 @@ No secret is ever logged.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -43,11 +44,33 @@ app = Flask(__name__)
 _BRAIN_CACHE: dict[str, str] = {}
 
 
+def _normalize_brain(text: str) -> str:
+    """Match Path.read_text universal-newline behavior so the sha256 is stable
+    no matter whether the brain arrives via file or base64 env (CRLF -> LF)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def brain() -> str:
+    # Preferred delivery: base64 in OPS_BRAIN_B64 (staged as a Fly secret at
+    # deploy). Keeps 75's private brain out of the public repo and the image,
+    # and never writes a brain file to disk. Falls back to OPS_BRAIN_PATH.
+    b64 = os.environ.get("OPS_BRAIN_B64", "")
+    if b64:
+        key = "b64:" + hashlib.sha256(b64.encode("utf-8")).hexdigest()[:16]
+        if key not in _BRAIN_CACHE:
+            try:
+                raw = base64.b64decode(b64, validate=True)
+                _BRAIN_CACHE[key] = _normalize_brain(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                log_event(LOG, "brain_b64_decode_failed")
+                _BRAIN_CACHE[key] = ""
+        return _BRAIN_CACHE[key]
     path = os.environ.get("OPS_BRAIN_PATH", "")
     if path and path not in _BRAIN_CACHE:
         p = Path(path)
-        _BRAIN_CACHE[path] = p.read_text(encoding="utf-8") if p.exists() else ""
+        _BRAIN_CACHE[path] = (
+            _normalize_brain(p.read_text(encoding="utf-8")) if p.exists() else ""
+        )
     return _BRAIN_CACHE.get(path, "")
 
 
