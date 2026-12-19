@@ -36,6 +36,10 @@ on:
         description: "Stage secrets but do NOT deploy (dry check)"
         type: boolean
         default: false
+      region:
+        description: "Fly region code for the ops_data volume (must be a valid code from `fly platform regions`)"
+        type: string
+        default: dfw
 
 permissions:
   contents: read
@@ -63,6 +67,16 @@ jobs:
           # second billable app. Once bluetail-ops exists this branch is skipped
           # every run. (Full removal of the create path is a one-line follow-up
           # after the first successful deploy confirms the app is live.)
+          # Diagnostics first: print flyctl version and the AUTHORITATIVE list of
+          # valid region codes for this account/platform, so a "region X not
+          # found" failure is self-explaining and the right code can be passed
+          # via the `region` dispatch input on retry (no commit needed).
+          flyctl version || true
+          echo "=== valid Fly regions for this account ==="
+          flyctl platform regions || true
+          echo "=========================================="
+          REGION="${{ inputs.region }}"
+          echo "using volume region: $REGION"
           if flyctl status -a bluetail-ops >/dev/null 2>&1; then
             echo "app bluetail-ops already exists - skipping create"
           else
@@ -70,7 +84,7 @@ jobs:
             flyctl apps create bluetail-ops
           fi
           flyctl volumes list -a bluetail-ops | grep -q ops_data \
-            || flyctl volumes create ops_data --size 1 -r dfw -a bluetail-ops -y
+            || flyctl volumes create ops_data --size 1 -r "$REGION" -a bluetail-ops -y
 
       - name: Stage runtime secrets (values via stdin, never printed)
         working-directory: ops_server
