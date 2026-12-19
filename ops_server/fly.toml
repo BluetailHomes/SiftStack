@@ -2,7 +2,9 @@
 # App name is fixed so Kaycie can configure the Chat webhook + URLs in one sitting
 # (CEO-1218-SATSETUP): https://bluetail-ops.fly.dev , webhook .../chat
 app = "bluetail-ops"
-primary_region = "den"   # Denver — closest Fly region to MT; adjust at deploy if needed
+primary_region = "dfw"   # Dallas — nearest consolidated region to MT. Denver (den) is
+                         # retired under Fly's 2027 region consolidation (announced 2026-12-10);
+                         # creating in den now fails "region den not found".
 
 [build]
   dockerfile = "Dockerfile"
@@ -39,7 +41,10 @@ primary_region = "den"   # Denver — closest Fly region to MT; adjust at deploy
     soft_limit = 20
     hard_limit = 40
 
-  [http_service.checks.health]
+  # Array-of-tables form is required: http_service.checks is a list of checks,
+  # not a named map (a map fails to parse: "cannot unmarshal object into ...
+  # []*appconfig.ServiceHTTPCheck").
+  [[http_service.checks]]
     method = "get"
     path = "/health"
     interval = "30s"
@@ -47,7 +52,7 @@ primary_region = "den"   # Denver — closest Fly region to MT; adjust at deploy
     grace_period = "10s"
 
 # Small persistent volume for run-locks / slot markers (no-duplicate-runs across
-# restarts). Created once at deploy: `fly volumes create ops_data --size 1 -r den`.
+# restarts). Created once at deploy: `fly volumes create ops_data --size 1 -r dfw`.
 [[mounts]]
   source = "ops_data"
   destination = "/data"

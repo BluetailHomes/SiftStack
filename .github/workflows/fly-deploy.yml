@@ -70,7 +70,7 @@ jobs:
             flyctl apps create bluetail-ops
           fi
           flyctl volumes list -a bluetail-ops | grep -q ops_data \
-            || flyctl volumes create ops_data --size 1 -r den -a bluetail-ops -y
+            || flyctl volumes create ops_data --size 1 -r dfw -a bluetail-ops -y
 
       - name: Stage runtime secrets (values via stdin, never printed)
         working-directory: ops_server
