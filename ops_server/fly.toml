@@ -23,6 +23,16 @@ primary_region = "sjc"   # San Jose, CA — closest North American region to MT 
   # This is the audience (aud) the add-on OIDC token carries; verification
   # requires an EXACT match. Non-secret config. Used only when CHAT_VERIFY=1.
   CHAT_ENDPOINT_URL = "https://bluetail-ops.fly.dev/chat"
+  # Turn ON real inbound JWT verification (CEO-1219: Chat "not responding" fix).
+  # Root cause: with CHAT_VERIFY unset the endpoint fell to the shared-secret
+  # branch, but real Google Chat signs each request with an add-on OIDC ID token
+  # in Authorization (no X-Chat-Secret header), so every real message failed the
+  # gate -> 401 -> Chat shows "not responding". Enabling verification ACCEPTS the
+  # Google-signed token (aud == CHAT_ENDPOINT_URL, email == the add-on service
+  # account) and is strictly a TIGHTENING, never a loosening: the shared secret
+  # is no longer accepted once this is on. Requires CHAT_PROJECT_NUMBER and
+  # CHAT_ENDPOINT_URL above to match Kaycie's Chat app config exactly.
+  CHAT_VERIFY = "1"
   # RUN_AGAINST_SELLERS is deliberately NOT set here (defaults to dry). It is
   # flipped to "1" only after the Saturday demo, via `fly secrets set` / env.
 
