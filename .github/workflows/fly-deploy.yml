@@ -37,12 +37,22 @@ jobs:
       - name: Install flyctl
         uses: superfly/flyctl-actions/setup-flyctl@master
 
-      - name: Create app and volume (idempotent)
+      - name: Create app and volume (guarded, idempotent)
         working-directory: ops_server
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
-          flyctl apps create bluetail-ops || true
+          # CEO-1219-FLYCOST: do NOT blind-create. Create the app only when it is
+          # genuinely absent, so a config/name drift can never silently spin up a
+          # second billable app. Once bluetail-ops exists this branch is skipped
+          # every run. (Full removal of the create path is a one-line follow-up
+          # after the first successful deploy confirms the app is live.)
+          if flyctl status -a bluetail-ops >/dev/null 2>&1; then
+            echo "app bluetail-ops already exists - skipping create"
+          else
+            echo "app bluetail-ops not found - creating it once"
+            flyctl apps create bluetail-ops
+          fi
           flyctl volumes list -a bluetail-ops | grep -q ops_data \
             || flyctl volumes create ops_data --size 1 -r den -a bluetail-ops -y
 

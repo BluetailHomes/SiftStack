@@ -53,9 +53,19 @@ MODELS: dict[str, list[str]] = {
 }
 
 SPEND_SOFT_CAP_USD = float(os.environ.get("OPENROUTER_SOFT_CAP_USD", "90"))
+# CEO-1219-FLYCOST runaway guard: hard ceiling on calls per client instance. A
+# client is built once per job run (and once per Chat request), so this caps
+# calls per run and stops a looping job from hammering OpenRouter. Generous
+# enough for a normal qa_scan pilot batch; a real batch that needs more raises
+# it deliberately via env.
+MAX_CALLS_PER_RUN = int(os.environ.get("OPENROUTER_MAX_CALLS_PER_RUN", "40"))
 
 
 class SpendCapReached(RuntimeError):
+    pass
+
+
+class CallCapReached(RuntimeError):
     pass
 
 
@@ -65,11 +75,16 @@ class OpenRouterClient:
         if not self.key:
             raise RuntimeError("OPENROUTER_API_KEY missing")
         self._spent = 0.0
+        self._calls = 0
         self._lock = threading.Lock()
 
     @property
     def spent_usd(self) -> float:
         return round(self._spent, 4)
+
+    @property
+    def calls(self) -> int:
+        return self._calls
 
     def complete(self, task: str, messages: list[dict], *,
                  max_tokens: int = 1024, temperature: float = 0.2) -> str:
@@ -82,6 +97,12 @@ class OpenRouterClient:
                           spent_usd=self.spent_usd, cap_usd=SPEND_SOFT_CAP_USD)
                 raise SpendCapReached(
                     f"soft cap ${SPEND_SOFT_CAP_USD} reached (spent ${self.spent_usd})")
+            if self._calls >= MAX_CALLS_PER_RUN:
+                log_event(LOG, "call_cap_block", task=task,
+                          calls=self._calls, cap=MAX_CALLS_PER_RUN)
+                raise CallCapReached(
+                    f"per-run call cap {MAX_CALLS_PER_RUN} reached")
+            self._calls += 1
 
         body = {
             "models": models,            # OpenRouter tries these in order on failure

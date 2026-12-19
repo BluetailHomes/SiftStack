@@ -32,7 +32,7 @@ from flask import Flask, jsonify, request
 
 from job_runner import RUN_AGAINST_SELLERS, run_job
 from logging_config import get_logger, log_event, new_run_id
-from openrouter_client import OpenRouterClient, SpendCapReached
+from openrouter_client import CallCapReached, OpenRouterClient, SpendCapReached
 
 LOG = get_logger("ops.app")
 app = Flask(__name__)
@@ -124,6 +124,9 @@ def chat():
     except SpendCapReached:
         answer = ("I've hit the OpenRouter spend guard for now. Tell 69 — the "
                   "cap can be raised with Kaycie's OK.")
+    except CallCapReached:
+        answer = ("I've hit the per-run call guard for now. Tell 69 — it resets "
+                  "on the next run.")
     except Exception as e:  # noqa: BLE001
         log_event(LOG, "chat_error", run_id=run_id, error=str(e))
         answer = "Something went wrong reaching the model. 69 has the logs."
@@ -139,6 +142,11 @@ def run():
     if job == "qa_scan":
         from qa_jobs import qa_scan_job  # local import keeps webhook cold-start light
         return jsonify(run_job("qa_scan", qa_scan_job, slot=None))
+    if job == "cost_monitor":
+        from datetime import datetime, timezone
+        from cost_monitor import cost_monitor_job  # local import; read-only Fly read
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")  # once per UTC day
+        return jsonify(run_job("cost_monitor", cost_monitor_job, slot=day))
     return jsonify({"error": f"unknown job {job!r}"}), 400
 
 
