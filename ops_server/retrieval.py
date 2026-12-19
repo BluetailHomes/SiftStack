@@ -114,12 +114,16 @@ def record_context(api: Sift, uuid: str, *, max_notes: int = 12,
             title = _redact_phones((t.get("title") or t.get("name") or "").strip())
             due = t.get("due_date") or t.get("due") or ""
             lines.append(f"  - {title} (due {due})" if due else f"  - {title}")
-            # The task's instructions/limits live in the notes field; render it
-            # (redacted, truncated) so the teammate can state the seller's own
-            # decision limit instead of guessing. (Bug B fix, e8 GO 12-19.)
+            # The task's instructions/limits live in the notes field; render the
+            # WHOLE note (redacted, no truncation) so the teammate can state the
+            # authorized decision limit instead of guessing. The $72,000-style
+            # "YOUR LIMIT" line sits past char 400 in real tasks, so a note[:400]
+            # cut dropped the one fact the answer needed. Tasks are short,
+            # team-authored instructions and are phone-redacted above.
+            # (/chat task-note fix, e8 GO 12-19; same defect class as Bug B.)
             note = _redact_phones((t.get("notes") or "").strip())
             if note:
-                lines.append(f"      note (FACT): {note[:400]}")
+                lines.append(f"      note (FACT): {note}")
 
     try:
         notes = api.messages(uuid, max_rows=max_notes) or []

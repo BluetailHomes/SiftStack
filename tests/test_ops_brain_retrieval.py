@@ -178,6 +178,27 @@ def test_record_context_renders_task_notes_and_redacts_phones():
     assert "...0628" in block
 
 
+def test_record_context_renders_full_task_note_past_400_chars():
+    # Real tasks put the authorized ceiling well past char 400: the
+    # "YOUR LIMIT IS $72,000" line sits at ~char 419, after a long context
+    # preamble. The old note[:400] cut dropped it, so the teammate never saw
+    # the limit while a grep-for-"72,000" test still passed on a different
+    # field. The whole note must survive. (/chat task-note fix, e8 GO 12-19.)
+    rec = {"address": {"street": "123 Example St", "city": "Testville",
+                       "state": "ZZ"}}
+    preamble = "Context: " + ("seller background and condition notes. " * 12)
+    assert len(preamble) > 400
+    note_body = preamble + "YOUR LIMIT IS $72,000. Do not exceed."
+    assert note_body.index("$72,000") > 400
+    tasks = [{"title": "Follow up on written offer",
+              "due_date": "2027-04-01",
+              "notes": note_body}]
+    block = retrieval.record_context(_FakeSift(rec, tasks=tasks), "u-1")
+    # The limit past char 400 reaches the prompt in full, not truncated.
+    assert "YOUR LIMIT IS $72,000. Do not exceed." in block
+    assert "$72,000" in block
+
+
 def test_record_context_redacts_phones_in_recent_notes():
     # Full phone numbers in a note body must be redacted to the last 4 before
     # the note reaches the prompt (e8 GO 12-19 ORCONFIG safeguard); the $ limit
