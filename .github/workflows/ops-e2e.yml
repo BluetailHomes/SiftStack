@@ -1,0 +1,147 @@
+# ops-e2e.yml — end-to-end proof that the live bluetail-ops teammate answers
+# the acquisitions scenarios through the real brain + retrieval, WITHOUT ever
+# exposing an answer, a record id, a phone number, an address or a secret.
+#
+# Design approved by e8 (CEO-1219-SATDEMO / BRAINSECRET):
+#   * Public repo => Actions logs + artifacts are PUBLIC. So:
+#       - The job log prints PASS/FAIL COUNTS ONLY. No answer text, no record
+#         ids, no addresses, no phones, no secret values.
+#       - The full scenario result (which contains answer text) is encrypted on
+#         the runner to a public cert embedded below; only the ciphertext is
+#         uploaded as an artifact. 69 decrypts locally with the matching private
+#         key (held only in 69's scratchpad, never committed).
+#   * The e2e run token is generated fresh here, masked with ::add-mask::,
+#     staged to the Fly app over stdin (never on a command line, never echoed),
+#     and ROTATED to a new random value at the end so the e2e token stops
+#     working the moment the run finishes. OPS_RUN_TOKEN is never held outside
+#     the Fly machine between runs.
+#   * No real seller uuids are passed (E2E_REAL_UUID_1/2 stay unset) so no seller
+#     identifier ever touches this public workflow — the 13 synthetic scenarios
+#     carry the proof; the real-record checks skip cleanly.
+#   * One machine, auto-stop unchanged: this only sets a secret + hits HTTP; it
+#     never scales the app or changes fly.toml.
+
+name: ops-e2e
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ops-e2e
+  cancel-in-progress: false
+
+env:
+  APP: bluetail-ops
+  BASE_URL: https://bluetail-ops.fly.dev
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Write e2e public cert (for result encryption)
+        # The cert is carried as one base64 token (decoded below) so no
+        # less-indented PEM line can break this YAML block scalar. It is a
+        # PUBLIC self-signed cert (CN=bluetail-e2e-2026-12-19, 2-day validity);
+        # the matching private key lives only in 69's local scratchpad.
+        env:
+          E2E_CERT_B64: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tDQpNSUlFSlRDQ0FvMmdBd0lCQWdJVWQrYncybkVLbC9VRlRQSHBpVktYNjduQ3R5OHdEUVlKS29aSWh2Y05BUUVMDQpCUUF3SWpFZ01CNEdBMVVFQXd3WFlteDFaWFJoYVd3dFpUSmxMVEl3TWpZdE1USXRNVGt3SGhjTk1qWXhNakU1DQpNVFl3TWpNMldoY05Nall4TWpJeE1UWXdNak0yV2pBaU1TQXdIZ1lEVlFRRERCZGliSFZsZEdGcGJDMWxNbVV0DQpNakF5TmkweE1pMHhPVENDQWFJd0RRWUpLb1pJaHZjTkFRRUJCUUFEZ2dHUEFEQ0NBWW9DZ2dHQkFLYkI0OGF5DQp4TXlBcFFLOVd0OEhNdEthbGFvYlh5VkkvTVBSRVRmR21PRERGczdQWTEzMmlSMDJ5V2grL2RKbjlZaDNUdjc4DQpzQm9TK2x6MzVCQk9kdVBWc2hEUytoOHNsRVdQbzBzVWNvRGNGTGVEZWpydGJFZDkvYTJDWFdrNGJiNE5MYXZUDQp2Q3lDUkdRVm0ydHMwSUdFaTVQNDNDYm5odGprT252YzllaHpiZmRsbW1jMXNTOVJRMThRQzJSOXRFcVgvc3MwDQpHS1JiSGxCa3YyWXBEZnA3S3FGZW1iQjBEcXBBVWJuLzhMNTY3OHVsbExxeFA3TXFwV1pBcU4vZzdkbnQ2QmxoDQozRWJ3VTE3K1NJVStOeVYrRE1NRDd0anhiUnVSblE2d3VZZEtCM0g3WU1STElQWk1LS2pDQ2s3TzhQRUdSRllXDQp6cnBLNDY0ditqNDVmNGViYVNIdklRRkw5N2tlaml2OUpmQ1NpS08wTWljanJiQWs0UzMzcUliVk43N0UzZEozDQpYcDZVcFowNHhQZUcvaWxuV284eU9JS0w1eFl3VHk0YUdQMjhNdjdwQnBENjBQMm9vMllpZEY0enNRQWRSRXRVDQprbXlkdnZ3RG5pc3Y2NzIzR2Y3Tkp1QTB4eEJsUWZEVkhYVWFXSDMrekRSdVVnQXJjakVES2R2Njd3SURBUUFCDQpvMU13VVRBZEJnTlZIUTRFRmdRVUFpS21QcmM4bmFuMU83bnZVSjNNYys2c0U1TXdId1lEVlIwakJCZ3dGb0FVDQpBaUttUHJjOG5hbjFPN252VUozTWMrNnNFNU13RHdZRFZSMFRBUUgvQkFVd0F3RUIvekFOQmdrcWhraUc5dzBCDQpBUXNGQUFPQ0FZRUFqQWtYb3E3Qksxa1Axcng1L0syT0dBWm1peU45ZUdEMHBVbkoxRy9RakpwYlJwS3d6NzZFDQp0ZWt2Mm9iTDAzN25IaGJZU1lrbUdYc25hVVo0TkVSbnZ2eDZvOVJsMkJzc1daWWMzZzlIWXRjajh0VHlKTEUxDQpjL1BheHRUdkh2dm1mUUlpM2NHZmFYOEZucTBUcktNWFRtMk53T082ZWp4MzZINnlhSUdpeE1jRWZhWUJ5bDJDDQpzTUNxTzZIK0lwSmg1dGtaano3WGJEV1JMc2hYTkFHZWROTS9xNzlLVi9DYk15Y3N6Tmw0cG9WRXVNNFB2UnJzDQpPUzNvMWh3RjlyMERYd20xQjJjcVN1VDB6R29WMkVYd3RraFpwM1lRM3cwYk1NdXpwNC9WUWw3enFCQzRPK0ZqDQphK3paS3hFK3JuUkluRWdDY0R4b3lkYTFvMEJEQ3IrQjJRY2wzYnl1ZWJXbERlT2FieTZVZ2pCeVlOU053Nk1qDQpCTzhqR2F1UUdzUVZDTEJqVVV3SjNhRlRhTG1vUEo1Uy9MdXdVSllMOUtTVFhsZHdNU3VqMHRHNFh5eWg5ZzUrDQp0REtIeXFLMVQzQW4yRFRJZTdsM1M1SVlXenRHbm9kaEUwdGZtWGdUTEc3MGl4ckFHMGNxQU02Z3ZMaXhLdVlGDQpJelE1ckdmb2dQQ2MNCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0NCg==
+        run: |
+          set -euo pipefail
+          mkdir -p _e2e
+          printf '%s' "$E2E_CERT_B64" | base64 -d > _e2e/e2e_cert.pem
+          # Fail fast if the embedded cert is not a usable public key.
+          openssl x509 -in _e2e/e2e_cert.pem -noout -pubkey >/dev/null
+          echo "cert ok"
+
+      - name: Stage fresh e2e run token and wait for health
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          TOKEN="$(openssl rand -hex 32)"
+          echo "::add-mask::$TOKEN"
+          # Set over stdin (never on a command line); this restarts the machine.
+          printf 'OPS_RUN_TOKEN=%s\n' "$TOKEN" | flyctl secrets import -a "$APP"
+          # Persist to a masked env for later steps without ever echoing it.
+          echo "OPS_RUN_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+          # Wait for the restarted machine to serve a healthy /health.
+          ok=""
+          for i in $(seq 1 40); do
+            if curl -fsS "$BASE_URL/health" -o _e2e/health.json 2>/dev/null; then
+              if [ "$(jq -r '.ok' _e2e/health.json)" = "true" ]; then ok="1"; break; fi
+            fi
+            sleep 6
+          done
+          if [ -z "$ok" ]; then echo "health never went green"; exit 1; fi
+          # Counts-only visibility: brain presence + hash, never the brain text.
+          echo "brain_loaded=$(jq -r '.brain_loaded' _e2e/health.json)"
+          echo "brain_sha256=$(jq -r '.brain_sha256' _e2e/health.json)"
+          echo "run_against_sellers=$(jq -r '.run_against_sellers' _e2e/health.json)"
+
+      - name: Forged-token request must be rejected (401)
+        run: |
+          set -euo pipefail
+          code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE_URL/run" \
+            -H 'X-Ops-Token: not-the-real-token' \
+            -H 'content-type: application/json' \
+            --data '{"job":"scenario_e2e"}')"
+          echo "forged_request_status=$code"
+          test "$code" = "401"
+
+      - name: Run scenarios (capture JSON, never echo answers)
+        env:
+          OPS_RUN_TOKEN: ${{ env.OPS_RUN_TOKEN }}
+        run: |
+          set -euo pipefail
+          # -o to a file; the body (which holds answer text) is NEVER printed.
+          code="$(curl -s -o _e2e/result.json -w '%{http_code}' -X POST "$BASE_URL/run" \
+            -H "X-Ops-Token: $OPS_RUN_TOKEN" \
+            -H 'content-type: application/json' \
+            --data '{"job":"scenario_e2e"}')"
+          echo "run_status=$code"
+          test "$code" = "200"
+          # Print COUNTS ONLY — passed/failed/skipped/total + ok/error flags.
+          echo "ok=$(jq -r '.result.ok' _e2e/result.json)"
+          echo "error=$(jq -r '.result.error // "none"' _e2e/result.json)"
+          echo "dry_run=$(jq -r '.dry_run' _e2e/result.json)"
+          echo "counts=$(jq -c '.result.counts' _e2e/result.json)"
+          # Gate: the brain must have loaded and no scenario may have failed.
+          test "$(jq -r '.result.ok' _e2e/result.json)" = "true"
+          test "$(jq -r '.result.counts.failed' _e2e/result.json)" = "0"
+
+      - name: Encrypt result to the e2e public cert
+        run: |
+          set -euo pipefail
+          openssl smime -encrypt -aes-256-cbc -binary \
+            -in _e2e/result.json -outform PEM -out _e2e/result.enc.pem \
+            _e2e/e2e_cert.pem
+          # Prove the ciphertext is non-trivial; never print plaintext.
+          echo "ciphertext_bytes=$(wc -c < _e2e/result.enc.pem)"
+          rm -f _e2e/result.json
+
+      - name: Upload encrypted result
+        uses: actions/upload-artifact@v4
+        with:
+          name: ops-e2e-result-encrypted
+          path: _e2e/result.enc.pem
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Rotate the e2e run token (invalidate it)
+        if: always()
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          NEW="$(openssl rand -hex 32)"
+          echo "::add-mask::$NEW"
+          printf 'OPS_RUN_TOKEN=%s\n' "$NEW" | flyctl secrets import -a "$APP"
+          echo "e2e run token rotated"
