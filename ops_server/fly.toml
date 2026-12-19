@@ -10,6 +10,15 @@ primary_region = "den"   # Denver — closest Fly region to MT; adjust at deploy
 [env]
   PORT = "8080"
   RUN_STATE_DIR = "/data/ops_runs"
+  # Google Cloud project NUMBER for the Bluetail AI Operations project. Non-secret
+  # config, not a credential. Used only when CHAT_VERIFY=1: the inbound add-on
+  # OIDC token's email claim must equal the per-project add-on service account
+  # service-<CHAT_PROJECT_NUMBER>@gcp-sa-gsuiteaddons.iam.gserviceaccount.com.
+  CHAT_PROJECT_NUMBER = "1070069419923"
+  # Exact HTTP endpoint URL Kaycie set as the Chat app's "common HTTP endpoint".
+  # This is the audience (aud) the add-on OIDC token carries; verification
+  # requires an EXACT match. Non-secret config. Used only when CHAT_VERIFY=1.
+  CHAT_ENDPOINT_URL = "https://bluetail-ops.fly.dev/chat"
   # RUN_AGAINST_SELLERS is deliberately NOT set here (defaults to dry). It is
   # flipped to "1" only after the Saturday demo, via `fly secrets set` / env.
 

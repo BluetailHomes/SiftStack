@@ -32,7 +32,8 @@ from flask import Flask, jsonify, request
 
 from job_runner import RUN_AGAINST_SELLERS, run_job
 from logging_config import get_logger, log_event, new_run_id
-from openrouter_client import CallCapReached, OpenRouterClient, SpendCapReached
+from openrouter_client import (AI_UNAVAILABLE_MSG, AITimeout, AIUnavailable,
+                               CallCapReached, OpenRouterClient, SpendCapReached)
 
 LOG = get_logger("ops.app")
 app = Flask(__name__)
@@ -66,23 +67,124 @@ def health():
 
 
 # ----------------------------------------------------------------- /chat
-def _verify_chat_request() -> bool:
-    """Shared-secret gate now; swap to Google JWT verification on Saturday when
-    CHAT_VERIFY=1 and CHAT_PROJECT_NUMBER is set."""
-    if os.environ.get("CHAT_VERIFY") == "1":
-        # Saturday: verify the Google-issued bearer JWT (audience=project number)
-        # against https://www.googleapis.com/service_accounts/v1/metadata/x509/
-        # chat@system.gserviceaccount.com. Left as a deliberate build step so the
-        # scaffold never ships a half-checked verifier.
-        return _verify_google_jwt(request.headers.get("Authorization", ""))
-    secret = os.environ.get("CHAT_SHARED_SECRET", "")
-    if not secret:
+# Kaycie configured this app as a Google Chat app with a "common HTTP endpoint
+# URL" and NO "Authentication Audience" field — that is the Workspace add-on
+# HTTP style (verified against Google docs 2026-12-19, CEO-1219-SATSETUP). For
+# that config Google signs each request with a standard OIDC ID token, NOT the
+# classic chat@system self-signed JWT. Verified against
+# https://developers.google.com/workspace/chat/verify-requests-from-chat :
+#   * iss   = https://accounts.google.com (enforced by verify_oauth2_token)
+#   * aud   = the exact HTTP endpoint URL we configured (CHAT_ENDPOINT_URL)
+#   * email = service-<project#>@gcp-sa-gsuiteaddons.iam.gserviceaccount.com
+#             (the Chat app's per-project add-on service account), email_verified
+# The classic chat@system / aud=project-number token is NEVER sent for this
+# config, so we do not accept it. Real two-way Chat REQUIRES this JWT path — Chat
+# cannot send a custom X-Chat-Secret header. The shared-secret path only gates
+# synthetic/test callers before CHAT_VERIFY is on, so the endpoint is never open.
+_ADDON_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
+
+
+def _addon_sa_email(project_number: str) -> str:
+    """The add-on service-account email Google signs this config's token with."""
+    return f"service-{project_number}@gcp-sa-gsuiteaddons.iam.gserviceaccount.com"
+
+
+def _chat_auth_decision(*, verify_flag: bool, auth_header: str,
+                        x_chat_secret: str, shared_secret: str,
+                        endpoint_url: str, project_number: str,
+                        jwt_verifier) -> bool:
+    """Pure gate logic (no Flask, unit-testable).
+
+    * CHAT_VERIFY on  -> require a valid Google OIDC ID token (aud == endpoint
+      URL, email == the add-on service account). The shared secret is NOT
+      accepted in this mode; a real Chat caller cannot send one, so accepting
+      it would be a bypass.
+    * CHAT_VERIFY off -> shared-secret gate only, so the endpoint is never open.
+    """
+    if verify_flag:
+        if not endpoint_url or not project_number:
+            return False
+        return bool(jwt_verifier(auth_header, endpoint_url,
+                                 _addon_sa_email(project_number)))
+    if not shared_secret:
         return False
-    return request.headers.get("X-Chat-Secret", "") == secret
+    return x_chat_secret == shared_secret
 
 
-def _verify_google_jwt(auth_header: str) -> bool:  # wired Saturday
-    return False
+def _verify_chat_request() -> bool:
+    return _chat_auth_decision(
+        verify_flag=os.environ.get("CHAT_VERIFY") == "1",
+        auth_header=request.headers.get("Authorization", ""),
+        x_chat_secret=request.headers.get("X-Chat-Secret", ""),
+        shared_secret=os.environ.get("CHAT_SHARED_SECRET", ""),
+        endpoint_url=os.environ.get("CHAT_ENDPOINT_URL", ""),
+        project_number=os.environ.get("CHAT_PROJECT_NUMBER", ""),
+        jwt_verifier=_verify_google_jwt)
+
+
+def _verify_google_jwt(auth_header: str, endpoint_url: str,
+                       allowed_email: str) -> bool:
+    """Verify the add-on OIDC ID token: Google signature + iss (both done by
+    verify_oauth2_token, which pins Google's OAuth2 certs and accepts only
+    accounts.google.com), audience == our exact endpoint URL, not expired, email
+    == the add-on service account, and email_verified.
+
+    verify_oauth2_token takes the audience itself; we do NOT pass a certs_url
+    (that is the classic chat@system path only). Imported lazily so the rest of
+    the app (and the shared-secret path) never depends on google-auth. Any
+    failure -> False (fail closed). On a 401 we log only the reason and the
+    claim NAMES / iss / aud / email — never the token or any message text."""
+    if not auth_header.lower().startswith("bearer "):
+        log_event(LOG, "chat_jwt_denied", reason="no_bearer")
+        return False
+    token = auth_header[7:].strip()
+    if not token:
+        log_event(LOG, "chat_jwt_denied", reason="empty_token")
+        return False
+    try:
+        from google.auth.transport import requests as g_requests
+        from google.oauth2 import id_token as g_id_token
+    except Exception:  # noqa: BLE001 - dependency missing -> fail closed
+        log_event(LOG, "chat_jwt_denied", reason="lib_missing")
+        return False
+    try:
+        info = g_id_token.verify_oauth2_token(
+            token, g_requests.Request(), audience=endpoint_url)
+    except Exception as e:  # noqa: BLE001 - bad sig / aud / exp -> fail closed
+        # error type name only (e.g. ValueError) — never the token or its text.
+        log_event(LOG, "chat_jwt_denied", reason="verify_failed",
+                  error=type(e).__name__)
+        return False
+    # Signature/aud/exp/iss are now valid; these claims are Google's, not
+    # secrets, so logging their values on a mismatch is safe and useful.
+    if info.get("iss") not in _ADDON_ISSUERS:
+        log_event(LOG, "chat_jwt_denied", reason="bad_iss", iss=info.get("iss"))
+        return False
+    if info.get("email") != allowed_email:
+        log_event(LOG, "chat_jwt_denied", reason="bad_email",
+                  email=info.get("email"), aud=info.get("aud"))
+        return False
+    if info.get("email_verified") is not True:
+        log_event(LOG, "chat_jwt_denied", reason="email_unverified",
+                  email=info.get("email"))
+        return False
+    return True
+
+
+def _chat_reply(text: str, *, addon: bool):
+    """Add-on HTTP config requires the reply wrapped in
+    hostAppDataAction.chatDataAction.createMessageAction.message; a bare
+    {"text": ...} is rejected for this config and Chat shows nothing. Classic
+    (non-add-on) callers get the plain Message, kept only as a cheap fallback."""
+    if addon:
+        return jsonify({"hostAppDataAction": {"chatDataAction": {
+            "createMessageAction": {"message": {"text": text}}}}})
+    return jsonify({"text": text})
+
+
+_WELCOME = ("Acquisitions Teammate is here. Ask me about a record, a number, or "
+            "next steps. I label FACT / SELLER-SAID / ESTIMATE / MISSING and "
+            "never invent comps or values.")
 
 
 @app.post("/chat")
@@ -90,37 +192,65 @@ def chat():
     if not _verify_chat_request():
         log_event(LOG, "chat_unauthorized")
         return jsonify({"text": "Unauthorized."}), 401
-    event = request.get_json(silent=True) or {}
-    etype = event.get("type", "")
+    body = request.get_json(silent=True) or {}
     run_id = new_run_id()
 
-    if etype == "ADDED_TO_SPACE":
-        return jsonify({"text": "Acquisitions Teammate is here. Ask me about a "
-                                "record, a number, or next steps. I label "
-                                "FACT / SELLER-SAID / ESTIMATE / MISSING and "
-                                "never invent comps or values."})
-    if etype != "MESSAGE":
-        return jsonify({})
+    # Add-on HTTP config wraps everything under a top-level "chat" object with a
+    # *Payload key. Fall back to the classic type/message shape if "chat" is
+    # absent (cheap; this config does not send it, but a misconfig shouldn't 500).
+    addon = isinstance(body.get("chat"), dict)
+    if addon:
+        cev = body["chat"]
+        if "messagePayload" in cev:
+            msg = (cev.get("messagePayload") or {}).get("message") or {}
+            text = (msg.get("text") or "").strip()
+            sender = (msg.get("sender") or {}).get("displayName", "")
+        elif "addedToSpacePayload" in cev:
+            return _chat_reply(_WELCOME, addon=True)
+        else:
+            return _chat_reply("", addon=True)
+    else:
+        etype = body.get("type", "")
+        if etype == "ADDED_TO_SPACE":
+            return _chat_reply(_WELCOME, addon=False)
+        if etype != "MESSAGE":
+            return jsonify({})
+        msg = body.get("message") or {}
+        text = (msg.get("text") or "").strip()
+        sender = (msg.get("sender") or {}).get("displayName", "")
 
-    text = ((event.get("message") or {}).get("text") or "").strip()
-    sender = ((event.get("message") or {}).get("sender") or {}).get("displayName", "")
+    # Never log the message text or Rahaf's question; sender id + length only.
     log_event(LOG, "chat_message", run_id=run_id, sender=sender, chars=len(text))
 
     sys_prompt = brain()
     if not sys_prompt:
-        return jsonify({"text": "My brain file isn't loaded yet, so I won't guess. "
-                                "Ping 69/75 to finish setup."})
+        return _chat_reply("My brain file isn't loaded yet, so I won't guess. "
+                           "Ping 69/75 to finish setup.", addon=addon)
     sys_prompt += ("\n\nYou are answering a teammate in Google Chat, never a "
                    "seller. Be substantive and specific. Label every claim "
                    "FACT / SELLER-SAID / ESTIMATE / MISSING. Never invent comps, "
                    "values, repairs or history; unknown = MISSING. If you need a "
                    "record read you don't have, say exactly what to pull.")
     try:
+        # Google Chat drops the sync reply after ~30s. The ZDR primary +
+        # server-side ZDR fallback are one HTTP call, so one urlopen timeout
+        # bounds the whole thing; 22s leaves headroom inside the window.
         answer = _orc().complete(
             "acquisitions_brain",
             [{"role": "system", "content": sys_prompt},
              {"role": "user", "content": text}],
-            max_tokens=900)
+            max_tokens=900,
+            timeout=22.0)
+    except AITimeout:
+        # The call never relaxed off ZDR; it just didn't finish in time. Tell
+        # the teammate to retry rather than drop a non-ZDR answer or fail hard.
+        log_event(LOG, "chat_timeout", run_id=run_id)
+        answer = "Still working on that — ask me again in a minute."
+    except AIUnavailable:
+        # Fail closed: no ZDR endpoint for this confidential answer. Rahaf gets
+        # the exact brain s10 wording; never fall back to a non-ZDR model.
+        log_event(LOG, "chat_ai_unavailable", run_id=run_id)
+        answer = AI_UNAVAILABLE_MSG
     except SpendCapReached:
         answer = ("I've hit the OpenRouter spend guard for now. Tell 69 — the "
                   "cap can be raised with Kaycie's OK.")
@@ -128,9 +258,11 @@ def chat():
         answer = ("I've hit the per-run call guard for now. Tell 69 — it resets "
                   "on the next run.")
     except Exception as e:  # noqa: BLE001
-        log_event(LOG, "chat_error", run_id=run_id, error=str(e))
+        # Scrub: log the exception TYPE only. str(e) from the HTTP/model layer
+        # can carry request content (prompt, model id, our reply) — never log it.
+        log_event(LOG, "chat_error", run_id=run_id, error=type(e).__name__)
         answer = "Something went wrong reaching the model. 69 has the logs."
-    return jsonify({"text": answer})
+    return _chat_reply(answer, addon=addon)
 
 
 # ------------------------------------------------------------------ /run
@@ -147,6 +279,16 @@ def run():
         from cost_monitor import cost_monitor_job  # local import; read-only Fly read
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")  # once per UTC day
         return jsonify(run_job("cost_monitor", cost_monitor_job, slot=day))
+    if job == "balance_monitor":
+        from datetime import datetime, timezone
+        from balance_monitor import balance_monitor_job  # read-only credit read
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")  # once per UTC day
+        return jsonify(run_job("balance_monitor", balance_monitor_job, slot=day))
+    if job == "key_expiry_monitor":
+        from datetime import datetime, timezone
+        from key_expiry_monitor import key_expiry_monitor_job  # read-only, no secret
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")  # once per UTC day
+        return jsonify(run_job("key_expiry_monitor", key_expiry_monitor_job, slot=day))
     return jsonify({"error": f"unknown job {job!r}"}), 400
 
 
