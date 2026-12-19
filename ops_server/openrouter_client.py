@@ -265,14 +265,19 @@ class OpenRouterClient:
                 "zdr": True,                 # ZDR endpoints only
                 "data_collection": "deny",   # no-training providers only (MSA)
                 "allow_fallbacks": True,     # only ever within the ZDR list
-                "require_parameters": True,
+                # NOTE: do NOT add "require_parameters": true here. Combined with
+                # zdr + data_collection=deny it filters the ZDR-attested endpoint
+                # pool to zero and OpenRouter returns 404 "No endpoints found"
+                # (verified 2026-12-19). Privacy is already enforced by zdr +
+                # data_collection=deny + the post-response ZDR re-check below;
+                # require_parameters only gates param *support*, not data policy.
             }
         else:
             send_models = list(models)
             provider = {
                 "data_collection": "deny",   # no-training per MSA
                 "allow_fallbacks": True,
-                "require_parameters": True,
+                # See the note above: require_parameters would 404 the request.
             }
 
         with self._lock:
