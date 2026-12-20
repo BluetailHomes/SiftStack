@@ -195,18 +195,34 @@ def _fmt_address(rec: dict) -> str:
 
 
 def _fmt_vacant(rec: dict) -> str:
-    """'yes' / 'no' / 'not on record' for the vacant flag, from whichever field
-    the record carries (75 ask: show vacant plainly)."""
-    for k in ("vacant", "is_vacant", "vacancy", "property_vacant"):
-        v = rec.get(k)
-        if isinstance(v, bool):
-            return "yes" if v else "no"
-        if isinstance(v, str) and v.strip():
-            s = v.strip().lower()
-            if s in ("yes", "true", "vacant", "1", "y"):
-                return "yes"
-            if s in ("no", "false", "occupied", "0", "n"):
-                return "no"
+    """'yes' / 'no' / 'not on record' for the vacant flag.
+
+    75 regression: in this API the flag sits INSIDE the property address
+    object under the 'address' key (address.vacant), not at the record top
+    level, so the old top-level-only read returned 'not on record' even when
+    the record said vacant=True (Cleveland). Read the property address object
+    first, then fall back to any top-level field, and say 'not on record' only
+    when the value is genuinely absent/null (never when it is a real False).
+    Only the PROPERTY address is read here - never owner.address.vacant, which
+    is the owner's mailing address and a different fact."""
+    addr = rec.get("address") or rec.get("property_address")
+    sources: list[dict] = []
+    if isinstance(addr, dict):
+        sources.append(addr)
+    sources.append(rec)
+    for src in sources:
+        for k in ("vacant", "is_vacant", "vacancy", "property_vacant"):
+            v = src.get(k)
+            if isinstance(v, bool):
+                return "yes" if v else "no"
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return "yes" if v else "no"
+            if isinstance(v, str) and v.strip():
+                s = v.strip().lower()
+                if s in ("yes", "true", "vacant", "1", "y"):
+                    return "yes"
+                if s in ("no", "false", "occupied", "0", "n"):
+                    return "no"
     return "not on record"
 
 
