@@ -118,22 +118,96 @@ def _record_context(api: Sift, uuid: str, notes: list[dict]) -> str:
                     lines.append(f"      note (FACT): {note}")
     except SiftError:
         pass
-    recent = [f"  - {_text(n)[:400]}" for n in notes[:15] if _text(n)]
+    # Per-note budget raised from 400 -> 1500: a ceiling/limit stated in a plain
+    # note (not a task) was being clipped mid-sentence, so the Q: answer never
+    # saw the number (75 regression: a ceiling note was "cut off"). Still
+    # bounded (15 newest notes, 1500 chars each) so the prompt can't blow up, and
+    # the whole block is phone/email/street-number redacted before it leaves.
+    recent = [f"  - {_text(n)[:1500]}" for n in notes[:15] if _text(n)]
     if recent:
         lines.append("RECENT NOTES (newest first):")
         lines.extend(recent)
     return "\n".join(lines)
 
 
+# The two playbook sections the fallback must ALWAYS quote, embedded in CODE so
+# they ship inside the Fly image and never depend on a runtime file being
+# present. Verbatim from output/revenue_75/2026-12-19/rahaf_holiday_playbook.md
+# sections 1 (ORDER OF WORK) and 5 (WHAT WAITS FOR KAYCIE); 75 confirmed this
+# matches Rahaf's live Doc. Quoted, never paraphrased (CEO-1219-FALLBACK).
+_PLAYBOOK_EMBEDDED = (
+    "1. ORDER OF WORK (every day)\n"
+    "1) Voicemails, missed calls and new texts. Answer anyone who reached out first.\n"
+    "2) Sellers you're negotiating with.\n"
+    "3) Offers we've sent: follow up as your task says.\n"
+    "4) Callbacks and promised dates.\n"
+    "5) Top 100 tasks for sellers who already talked to us, in number order.\n"
+    "Your DataSift tasks hold the details: the number to use, your limit, and "
+    "what to say. If the task and this page disagree, the task wins.\n"
+    "\n"
+    "5. WHAT WAITS FOR KAYCIE (write a Q: note, then keep working)\n"
+    "- Any price above your task's limit, or a seller who wants an offer where "
+    "your task has no number.\n"
+    "- A seller ready to sign, or anything about a contract, closing date or "
+    "deposit.\n"
+    "- Repairs, letting someone stay in the house, or any other change to terms.\n"
+    "Don't promise a closing, a date or a higher price. Don't use pressure."
+)
+
+
 def _holiday_playbook() -> str:
-    """The holiday playbook text, quoted verbatim in the fallback note. Pointed
-    at by OPS_HOLIDAY_PLAYBOOK_PATH; bounded so a note can't blow up. Quoted,
+    """The holiday playbook text, quoted verbatim in the fallback note. Prefers
+    the full file at OPS_HOLIDAY_PLAYBOOK_PATH (matches the live Doc); when that
+    file is absent - e.g. it was not shipped into the Fly image - falls back to
+    the two sections embedded in code, so the fallback ALWAYS quotes a playbook
+    and never says 'not on record'. Bounded so a note can't blow up. Quoted,
     never paraphrased (CEO-1219-FALLBACK)."""
     path = os.environ.get("OPS_HOLIDAY_PLAYBOOK_PATH", "")
     if path and os.path.exists(path):
         with open(path, encoding="utf-8") as fh:
-            return fh.read().strip()[:4000]
-    return ""
+            txt = fh.read().strip()
+            if txt:
+                return txt[:4000]
+    return _PLAYBOOK_EMBEDDED
+
+
+def _fmt_address(rec: dict) -> str:
+    """One plain address line (street, city, state, zip) - never a raw dict with
+    lat/long. DataSift usually returns property_address as a string, but when it
+    is a geo object we pull the postal fields and drop coordinates (75 ask)."""
+    addr = rec.get("property_address") or rec.get("address") or ""
+    if isinstance(addr, dict):
+        street = (addr.get("street") or addr.get("line1") or addr.get("address")
+                  or addr.get("full") or "")
+        city = addr.get("city") or rec.get("city") or ""
+        state = addr.get("state") or rec.get("state") or ""
+        zc = (addr.get("zip") or addr.get("zipcode") or addr.get("postal_code")
+              or rec.get("zip") or "")
+        parts = [str(p).strip() for p in (street, city, state, zc) if p]
+        return ", ".join(parts)
+    # Plain string already; append top-level city/state/zip if not present.
+    addr = str(addr).strip()
+    extra = [str(rec.get(k) or "").strip() for k in ("city", "state", "zip")]
+    for e in extra:
+        if e and e.lower() not in addr.lower():
+            addr = f"{addr}, {e}" if addr else e
+    return addr
+
+
+def _fmt_vacant(rec: dict) -> str:
+    """'yes' / 'no' / 'not on record' for the vacant flag, from whichever field
+    the record carries (75 ask: show vacant plainly)."""
+    for k in ("vacant", "is_vacant", "vacancy", "property_vacant"):
+        v = rec.get(k)
+        if isinstance(v, bool):
+            return "yes" if v else "no"
+        if isinstance(v, str) and v.strip():
+            s = v.strip().lower()
+            if s in ("yes", "true", "vacant", "1", "y"):
+                return "yes"
+            if s in ("no", "false", "occupied", "0", "n"):
+                return "no"
+    return "not on record"
 
 
 def _fallback_answer(api: Sift, uuid: str, q_text: str, q_id: str,
@@ -151,13 +225,14 @@ def _fallback_answer(api: Sift, uuid: str, q_text: str, q_id: str,
     facts: list[str] = []
     try:
         rec = api.get_property(uuid)
-        addr = rec.get("property_address") or rec.get("address") or ""
+        addr = _fmt_address(rec)
         status = rec.get("status") or rec.get("lead_status") or ""
         tags = rec.get("tags") or rec.get("tag_names") or []
         if isinstance(tags, list):
             tags = [str(t.get("name") if isinstance(t, dict) else t) for t in tags]
         facts.append(f"address: {addr}" if addr else "address: not on record")
         facts.append(f"status: {status}" if status else "status: not on record")
+        facts.append(f"vacant: {_fmt_vacant(rec)}")
         facts.append(f"tags: {', '.join(tags)}" if tags else "tags: not on record")
     except SiftError:
         facts.append("record fields: not on record (read failed)")
