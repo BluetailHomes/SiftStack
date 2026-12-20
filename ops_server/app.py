@@ -312,13 +312,16 @@ def chat():
         # Google Chat drops the sync reply after ~30s. The ZDR primary +
         # server-side ZDR fallback are one HTTP call, so one urlopen timeout
         # bounds the whole thing; 22s leaves headroom inside the window.
-        # 2000 tokens: the brain is a reasoning model and spends part of the
+        # 3500 tokens: the brain is a reasoning model and spends part of the
         # budget on internal reasoning. 900 was too tight -- a long reasoning
-        # pass consumed the whole budget and returned empty content. 2000
-        # leaves room for reasoning + a full visible answer; measured latency
-        # stays ~8s, well inside the ~30s Chat window.
+        # pass consumed the whole budget and returned empty content. 2000 then
+        # truncated a long answer mid-sentence (finish_reason=length): the
+        # reasoning pass left too little for the visible answer on a full
+        # inbound-first question. 3500 leaves room for reasoning + a complete
+        # visible answer + the "Needs Kaycie?" line; measured latency stays
+        # well inside the 22s timeout / ~30s Chat window.
         answer = _orc().complete(
-            "acquisitions_brain", messages, max_tokens=2000, timeout=22.0)
+            "acquisitions_brain", messages, max_tokens=3500, timeout=22.0)
     except AITimeout:
         # The call never relaxed off ZDR; it just didn't finish in time. Tell
         # the teammate to retry rather than drop a non-ZDR answer or fail hard.
