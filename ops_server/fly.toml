@@ -33,8 +33,18 @@ primary_region = "sjc"   # San Jose, CA — closest North American region to MT 
   # is no longer accepted once this is on. Requires CHAT_PROJECT_NUMBER and
   # CHAT_ENDPOINT_URL above to match Kaycie's Chat app config exactly.
   CHAT_VERIFY = "1"
+  # CEO-1219-QALIVE: arm the in-process 15-min Q: scan loop. Non-secret boolean
+  # (mirrors CHAT_VERIFY). Default without this is "0" = qa_scan_job no-ops.
+  # This ONLY lets the loop fire; it is NOT a seller-facing switch. Two further
+  # gates still hold: (1) ct_time.in_scan_window() restricts firing to Mon-Fri
+  # 9AM-7PM CT, skipping 12-25/1-1 (so all weekend it is a no-op); (2) posting
+  # requires RUN_AGAINST_SELLERS=1 below, else every run is effective_dry (reads
+  # + drafts only, writes nothing). Off switch = set this to "0" (redeploy) OR
+  # leave RUN_AGAINST_SELLERS unset.
+  QA_SCAN_ENABLED = "1"
   # RUN_AGAINST_SELLERS is deliberately NOT set here (defaults to dry). It is
-  # flipped to "1" only after the Saturday demo, via `fly secrets set` / env.
+  # flipped to "1" only after the go-live gate (75 PASS + e8 confirm), via
+  # `flyctl secrets set` through the deploy workflow.
 
 [http_service]
   internal_port = 8080
