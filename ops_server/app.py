@@ -325,10 +325,18 @@ def chat():
         log_event(LOG, "chat_timeout", run_id=run_id)
         answer = "Still working on that — ask me again in a minute."
     except AIUnavailable:
-        # Fail closed: no ZDR endpoint for this confidential answer. Rahaf gets
-        # the exact brain s10 wording; never fall back to a non-ZDR model.
+        # CEO-1219-FALLBACK: no ZDR endpoint for this confidential answer, but
+        # Rahaf still gets the record facts we already retrieved (no model
+        # output, no recommendation, no inferred numbers). If nothing was
+        # retrieved, fall back to the exact brain s10 wording. Never a non-ZDR
+        # model. `context` is already phone/email/street-number redacted by
+        # retrieve_context.
         log_event(LOG, "chat_ai_unavailable", run_id=run_id)
-        answer = AI_UNAVAILABLE_MSG
+        if (context or "").strip():
+            answer = ("AI unavailable - record facts only (no estimate, no "
+                      "recommendation):\n\n" + context.strip())
+        else:
+            answer = AI_UNAVAILABLE_MSG
     except SpendCapReached:
         answer = ("I've hit the OpenRouter spend guard for now. Tell 69 — the "
                   "cap can be raised with Kaycie's OK.")
@@ -375,6 +383,43 @@ def run():
         from scenario_e2e import scenario_e2e_job
         return jsonify(run_job("scenario_e2e", scenario_e2e_job, slot=None))
     return jsonify({"error": f"unknown job {job!r}"}), 400
+
+
+# ------------------------------------------------------------ in-process scan
+# CEO-1219-QALIVE: the Q:/A: scan runs on Fly itself (no laptop, no GitHub cron,
+# no Cloudflare trigger). A daemon thread wakes every ~60s and, when inside the
+# weekday 9AM-7PM CT window (holidays skipped), fires qa_scan through run_job
+# with the rolling 15-min slot key. Started at MODULE scope so it runs under
+# gunicorn (not only `python app.py`). With 2 gunicorn workers both threads
+# start; job_runner's run_lock + slot marker make only one execute per slot, and
+# the [ai-qa re:<id>] marker is the second dedupe net. QA_SCAN_ENABLED is read
+# per-run inside qa_scan_job, so the scan is an off-by-default no-op until the
+# Fly secret is set (and the thread adds no cost while idle).
+def _scan_loop() -> None:
+    import time
+    import ct_time
+    from qa_jobs import qa_scan_job
+    while True:
+        try:
+            now = ct_time.ct_now()
+            if ct_time.in_scan_window(now):
+                run_job("qa_scan", qa_scan_job, slot=ct_time.slot_key(now))
+        except Exception as e:  # noqa: BLE001 - never let the loop die
+            log_event(LOG, "scan_loop_error", error=type(e).__name__)
+        time.sleep(60)
+
+
+def _start_scan_thread() -> None:
+    import threading
+    t = threading.Thread(target=_scan_loop, name="qa-scan", daemon=True)
+    t.start()
+    log_event(LOG, "scan_thread_started")
+
+
+# Spawn once per worker process at import. Guarded by an env flag so tests and
+# one-off CLI runs don't start a background loop.
+if os.environ.get("QA_SCAN_THREAD", "1") == "1":
+    _start_scan_thread()
 
 
 if __name__ == "__main__":

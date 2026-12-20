@@ -24,6 +24,7 @@ gates that (RUN_AGAINST_SELLERS). Test first on an internal/non-seller record.
 """
 from __future__ import annotations
 
+import os
 import re
 
 from logging_config import get_logger, log_event
@@ -35,7 +36,21 @@ LOG = get_logger("ops.qa")
 
 Q_PREFIX = "Q:"
 A_PREFIX = "A: (AI draft)"
+# CEO-1219-FALLBACK: record-facts-only answer when the model/ZDR route is
+# unavailable. Different prefix so Rahaf and 75 can tell the two apart at a
+# glance; SAME dedupe marker so it still counts as "this Q: is answered".
+FALLBACK_PREFIX = "A: (record facts, AI unavailable)"
 MARKER_RE = re.compile(r"\[ai-qa re:([0-9a-zA-Z\-]+)\]")
+
+# e8 condition: the footer lives in CODE (not the brain), so it is always
+# present regardless of what the model returns.
+FOOTER = "Draft from the AI teammate. Check before acting."
+FALLBACK_FOOTER = "Record facts only - AI was unavailable. Check before acting."
+
+# Sunday-gate test switch (CEO-1219-FALLBACK): force the record-only path with
+# the model fully bypassed, to prove the fallback on internal ids without an
+# actual outage. Default off.
+FORCE_RECORD_ONLY = os.environ.get("QA_FORCE_RECORD_ONLY", "0") == "1"
 
 
 def _text(note: dict) -> str:
@@ -110,6 +125,76 @@ def _record_context(api: Sift, uuid: str, notes: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _holiday_playbook() -> str:
+    """The holiday playbook text, quoted verbatim in the fallback note. Pointed
+    at by OPS_HOLIDAY_PLAYBOOK_PATH; bounded so a note can't blow up. Quoted,
+    never paraphrased (CEO-1219-FALLBACK)."""
+    path = os.environ.get("OPS_HOLIDAY_PLAYBOOK_PATH", "")
+    if path and os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()[:4000]
+    return ""
+
+
+def _fallback_answer(api: Sift, uuid: str, q_text: str, q_id: str,
+                     notes: list[dict]) -> str:
+    """Build a record-facts-ONLY answer (no model output, no recommendation, no
+    inferred numbers). Verified record facts + open tasks with their text
+    (offer limits verbatim) + the holiday playbook quoted. Anything not on the
+    record is stated as 'not on record'. (CEO-1219-FALLBACK)"""
+    lines = [FALLBACK_PREFIX,
+             "The AI teammate could not be reached, so this is only what the "
+             "record already holds - no estimate, no recommendation.",
+             ""]
+
+    # --- Record facts (address street / status / tags), 'not on record' if missing
+    facts: list[str] = []
+    try:
+        rec = api.get_property(uuid)
+        addr = rec.get("property_address") or rec.get("address") or ""
+        status = rec.get("status") or rec.get("lead_status") or ""
+        tags = rec.get("tags") or rec.get("tag_names") or []
+        if isinstance(tags, list):
+            tags = [str(t.get("name") if isinstance(t, dict) else t) for t in tags]
+        facts.append(f"address: {addr}" if addr else "address: not on record")
+        facts.append(f"status: {status}" if status else "status: not on record")
+        facts.append(f"tags: {', '.join(tags)}" if tags else "tags: not on record")
+    except SiftError:
+        facts.append("record fields: not on record (read failed)")
+    lines.append("Record facts:")
+    lines += [f"- {f}" for f in facts]
+    lines.append("")
+
+    # --- Open tasks WITH their full note text (this is where offer limits live)
+    lines.append("Open tasks:")
+    try:
+        tks = api.tasks(uuid, max_rows=20)
+        if tks:
+            for t in tks[:20]:
+                title = t.get("title") or t.get("name") or ""
+                due = t.get("due_date") or t.get("due") or ""
+                lines.append(f"- {title} (due {due})" if title else "- (untitled task)")
+                note = (t.get("notes") or t.get("note") or "").strip()
+                lines.append(f"    note: {note}" if note else "    note: not on record")
+        else:
+            lines.append("- none open")
+    except SiftError:
+        lines.append("- not on record (read failed)")
+    lines.append("")
+
+    # --- Holiday playbook, quoted verbatim
+    pb = _holiday_playbook()
+    lines.append("Holiday playbook:")
+    lines.append(pb if pb else "not on record")
+    lines.append("")
+
+    body = "\n".join(lines)
+    # Last-4 only / no raw phones or emails, same as the model path.
+    names = re.findall(r"owner_name \(FACT\): (.+)", body)
+    body = redact(body, names=names)
+    return f"{body}\n\n{FALLBACK_FOOTER}\n\n[ai-qa re:{q_id}]"
+
+
 def answer_one(api: Sift, orc: OpenRouterClient, brain: str, uuid: str,
                q_note: dict, *, dry_run: bool) -> dict:
     """Draft and (unless dry_run) post ONE A: note for one Q: note."""
@@ -129,6 +214,21 @@ def answer_one(api: Sift, orc: OpenRouterClient, brain: str, uuid: str,
     if q_id in _answered_q_ids(notes):
         log_event(LOG, "qa_already_answered", uuid=uuid, q_id=q_id)
         return {"uuid": uuid, "q_id": q_id, "skipped": "already_answered"}
+
+    # Forced record-only path (Sunday-gate test switch): bypass the model
+    # entirely and post the fallback note, so the record-only path can be proven
+    # on internal ids without a real outage. (CEO-1219-FALLBACK)
+    if FORCE_RECORD_ONLY:
+        note = _fallback_answer(api, uuid, q_text, q_id, notes)
+        if dry_run:
+            log_event(LOG, "qa_dry_run", uuid=uuid, q_id=q_id,
+                      chars=len(note), mode="record_only_forced")
+            return {"uuid": uuid, "q_id": q_id, "dry_run": True,
+                    "draft": note, "mode": "record_only"}
+        api.add_note(uuid, note)
+        log_event(LOG, "qa_posted", uuid=uuid, q_id=q_id,
+                  chars=len(note), mode="record_only_forced")
+        return {"uuid": uuid, "q_id": q_id, "posted": True, "mode": "record_only"}
 
     context = _record_context(api, uuid, notes)
     # Minimize + redact before the prompt leaves the box (CEO-1219-ORCONFIG #6).
@@ -157,19 +257,30 @@ def answer_one(api: Sift, orc: OpenRouterClient, brain: str, uuid: str,
                               {"role": "user", "content": user}],
                              max_tokens=2000).strip()
     except AIUnavailable as e:
-        # Fail closed: no ZDR endpoint for this confidential answer. Post nothing
-        # and do NOT mark the Q: answered, so a later run retries once AI is back.
-        # Never retry on a non-ZDR model. Rahaf is told to ask 75 via the balance
-        # monitor's Rahaf warning + 75's standing Q:/A: fallback.
+        # CEO-1219-FALLBACK: the model/ZDR route is unavailable, but Rahaf still
+        # gets a plain answer built from retrieved data ONLY (record facts, open
+        # tasks incl. offer limits verbatim, holiday playbook quoted). No model
+        # output, no recommendation, no inferred numbers. SAME dedupe marker, so
+        # this Q: is marked answered and won't be double-posted later.
         log_event(LOG, "qa_ai_unavailable", uuid=uuid, q_id=q_id, detail=str(e))
-        return {"uuid": uuid, "q_id": q_id, "error": "ai_unavailable"}
+        note = _fallback_answer(api, uuid, q_text, q_id, notes)
+        if dry_run:
+            log_event(LOG, "qa_dry_run", uuid=uuid, q_id=q_id,
+                      chars=len(note), mode="record_only")
+            return {"uuid": uuid, "q_id": q_id, "dry_run": True,
+                    "draft": note, "mode": "record_only"}
+        api.add_note(uuid, note)
+        log_event(LOG, "qa_posted", uuid=uuid, q_id=q_id,
+                  chars=len(note), mode="record_only")
+        return {"uuid": uuid, "q_id": q_id, "posted": True, "mode": "record_only"}
     except SpendCapReached as e:
         log_event(LOG, "qa_spend_cap", uuid=uuid, q_id=q_id, detail=str(e))
         return {"uuid": uuid, "q_id": q_id, "error": "spend_cap"}
 
     if not draft.startswith(A_PREFIX):
         draft = A_PREFIX + "\n" + draft
-    note = f"{draft}\n\n[ai-qa re:{q_id}]"
+    # Footer lives in code (e8 condition), appended regardless of model output.
+    note = f"{draft}\n\n{FOOTER}\n\n[ai-qa re:{q_id}]"
 
     if dry_run:
         log_event(LOG, "qa_dry_run", uuid=uuid, q_id=q_id, chars=len(note))

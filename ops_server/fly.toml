@@ -39,9 +39,9 @@ primary_region = "sjc"   # San Jose, CA — closest North American region to MT 
 [http_service]
   internal_port = 8080
   force_https = true
-  auto_stop_machines = "stop"     # scale to zero when idle -> keeps Fly cost near the floor
+  auto_stop_machines = "stop"     # CEO-1219-QALIVE: min_machines_running=1 keeps one machine always on for the in-process 15-min scan (no laptop/cron). ~$2-3/mo added always-on cost, inside the $50 Fly cap.
   auto_start_machines = true
-  min_machines_running = 0
+  min_machines_running = 1
   # Hard ceiling (CEO-1219-FLYCOST): never run more than one machine. Fly offers
   # no account hard spend cap, so the machine count IS the cost cap. One machine
   # x shared-cpu-1x/512mb is the entire worst-case compute bill.

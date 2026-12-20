@@ -18,6 +18,7 @@ import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 API = "https://apiv2.reisift.io"
@@ -130,6 +131,27 @@ class Sift:
                 break
             off += 100
         return out[:max_rows]
+
+    def account_logs(self, max_pages: int = 50):
+        """Yield account-wide property-log events, newest first, following the
+        feed's cursor (`next_cursor`/`next`). A FREE in-account read (not
+        charge-bearing). Caller decides when to stop (high-water timestamp)."""
+        path = "/api/internal/property/logs/?limit=100"
+        for _ in range(max_pages):
+            r = self.call(path) or {}
+            rows = r.get("results") or []
+            for e in rows:
+                yield e
+            cur, nxt = r.get("next_cursor"), r.get("next")
+            if not rows or not (cur or nxt):
+                return
+            if cur:
+                path = ("/api/internal/property/logs/?limit=100&cursor="
+                        + urllib.parse.quote(str(cur)))
+            else:
+                path = nxt if str(nxt).startswith("/") else path
+                if not str(nxt).startswith("/"):
+                    return
 
     def search(self, must: dict, limit: int = 200) -> list[dict]:
         out, off = [], 0
