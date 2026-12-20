@@ -42,9 +42,14 @@ primary_region = "sjc"   # San Jose, CA — closest North American region to MT 
   # + drafts only, writes nothing). Off switch = set this to "0" (redeploy) OR
   # leave RUN_AGAINST_SELLERS unset.
   QA_SCAN_ENABLED = "1"
-  # RUN_AGAINST_SELLERS is deliberately NOT set here (defaults to dry). It is
-  # flipped to "1" only after the go-live gate (75 PASS + e8 confirm), via
-  # `flyctl secrets set` through the deploy workflow.
+  # RUN_AGAINST_SELLERS go-live (CEO-1219-QALIVE; 75 answer-quality PASS + e8
+  # GO-LIVE confirm, 2026-12-20). Set to "1" so qa_scan_job posts its marked
+  # A: notes (and the cost/key monitors alert live to the Acquisitions Space).
+  # This is NOT by itself a scan switch: QA_SCAN_ENABLED and the Mon-Fri
+  # 9AM-7PM CT window (skip 12-25/1-1) still gate every run, so it no-ops all
+  # weekend. OFF SWITCH / undo: set this to "0" (or QA_SCAN_ENABLED to "0") and
+  # redeploy; roll the brain back by restoring OPS_BRAIN_B64 to 92c1c2087f31.
+  RUN_AGAINST_SELLERS = "1"
 
 [http_service]
   internal_port = 8080
