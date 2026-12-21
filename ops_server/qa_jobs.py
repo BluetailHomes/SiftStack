@@ -25,6 +25,7 @@ SAFETY
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,16 @@ PER_RUN_CAP = 20
 DAILY_CAP = 60            # CEO-1219-QALIVE daily number (reported to e8)
 LOOKBACK_WORKING_DAYS = 10
 NOTE_ADD = "property.message.added"
+
+# Cursor safety lag (fix #1): the stored high-water cursor is set BEHIND the
+# newest event seen by this many seconds, so the next run re-walks the trailing
+# window instead of trusting that the feed was fully indexed at scan time. This
+# defends against a note that is written just before a scan but surfaces in the
+# feed a few seconds/minutes later (feed near-tail ordering is not guaranteed):
+# without the lag the cursor would leapfrog past it and it would never be seen.
+# The per-Q marker ([ai-qa re:<id>]) makes the re-walked overlap a no-op for any
+# Q already answered, so a wide lag is harmless. Env-overridable for ops tuning.
+CURSOR_LAG_SECONDS = int(os.environ.get("QA_SCAN_CURSOR_LAG_SECONDS", "1200"))  # 20 min
 
 _CURSOR = RUN_STATE_DIR / "qa_scan_cursor.json"   # {"ts": "<newest UTC ISO seen>"}
 _DAILY = RUN_STATE_DIR / "qa_scan_daily.json"      # {"date": "<CT date>", "count": N}
@@ -87,6 +98,28 @@ def _bump_daily(n: int) -> None:
     _write_json(_DAILY, {"date": today, "count": count})
 
 
+def _parse_ts(s: str | None) -> dt.datetime | None:
+    """Parse a feed timestamp into an aware UTC datetime, or None if unparseable.
+
+    Feed timestamps use a SPACE separator ('2026-12-21 09:15:00'), but tolerate
+    'T' as well; a trailing 'Z' or no offset is treated as UTC. Returning an
+    aware datetime lets the cursor break compare by instant instead of by string
+    (a lexicographic compare between a space-separated feed ts and a canonical
+    ISO cursor is unreliable)."""
+    if not s or not isinstance(s, str):
+        return None
+    t = s.strip().replace(" ", "T", 1)
+    if t.endswith("Z"):
+        t = t[:-1] + "+00:00"
+    try:
+        d = dt.datetime.fromisoformat(t)
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=dt.timezone.utc)
+    return d.astimezone(dt.timezone.utc)
+
+
 def _is_q_event(e: dict) -> bool:
     """A note-add by rahaf@ whose text starts with 'Q:'. Text is inspected only
     to classify; it is NEVER logged."""
@@ -111,18 +144,29 @@ def _working_set(api: Sift) -> tuple[list[str], str | None]:
     high-water timestamp. Walks the feed until the stored cursor is passed, or
     (cursor lost) until a 10-working-day boundary. Marker dedupe is the real
     safety net, so a slightly wide window is harmless."""
-    cur = _read_json(_CURSOR).get("ts")
+    cur_raw = _read_json(_CURSOR).get("ts")
+    cur_dt = _parse_ts(cur_raw)
     floor = None
-    if not cur:
+    if not cur_raw:
         floor = ct_time.working_days_back(ct_time.ct_now(), LOOKBACK_WORKING_DAYS).isoformat()
     seen: list[str] = []
     uniq: set[str] = set()
-    newest: str | None = None
+    newest_dt: dt.datetime | None = None
+    newest_raw: str | None = None
     for e in api.account_logs(max_pages=50):
         ts = e.get("timestamp") or ""
-        if newest is None:
-            newest = ts
-        if cur and ts and ts <= cur:
+        if newest_raw is None:
+            newest_raw = ts
+        ts_dt = _parse_ts(ts)
+        if newest_dt is None and ts_dt is not None:
+            newest_dt = ts_dt
+        # Stop once we reach an event at or before the stored cursor. Compare by
+        # parsed instant when both sides parse; otherwise fall back to the old
+        # lexicographic string compare so an unparseable ts still terminates.
+        if cur_dt is not None and ts_dt is not None:
+            if ts_dt <= cur_dt:
+                break
+        elif cur_raw and ts and ts <= cur_raw:
             break
         if floor and ts and ts[:10] < floor:
             break
@@ -131,7 +175,19 @@ def _working_set(api: Sift) -> tuple[list[str], str | None]:
             if uuid and uuid not in uniq:
                 uniq.add(uuid)
                 seen.append(uuid)
-    return seen, newest
+    # New high-water cursor, lagged behind the newest event by CURSOR_LAG_SECONDS
+    # so the next run re-walks the trailing window (never moving backward past the
+    # current cursor). Serialized canonical ISO so it round-trips through
+    # _parse_ts next run. If no feed ts parsed, degrade to the raw newest string.
+    new_cursor: str | None = None
+    if newest_dt is not None:
+        lagged = newest_dt - dt.timedelta(seconds=CURSOR_LAG_SECONDS)
+        if cur_dt is not None and lagged < cur_dt:
+            lagged = cur_dt
+        new_cursor = lagged.isoformat()
+    elif newest_raw:
+        new_cursor = newest_raw
+    return seen, new_cursor
 
 
 def qa_scan_job(run_id: str, dry_run: bool) -> dict:
