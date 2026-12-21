@@ -81,6 +81,8 @@ SEND_WINDOW = (16, 18)   # Central hours during which a scheduled --send is allo
 # DataSift's own drips are NOT covered by this; pause or pull those separately.
 NO_TEXT_DAYS = {
     "2026-11-26": "Thanksgiving (Rahaf off)",
+    "2026-12-25": "Christmas (CEO-1214-HOLIDAY)",
+    "2027-01-01": "New Year's Day (CEO-1214-HOLIDAY)",
 }
 TERMINAL_MARKS = {"CORRECT", "WRONG", "DEAD", "DNC", "CORRECT_DNC", "WRONG_DNC"}   # marks that end the afternoon text for a number
 BAD_MARKS = {"WRONG", "DEAD", "DNC", "CORRECT_DNC", "WRONG_DNC"}                    # marks that disqualify a number as the drip's primary phone
