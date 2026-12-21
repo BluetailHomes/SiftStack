@@ -23,24 +23,32 @@ def test_longer_wording_goes_to_classifier(text):
     assert not r.is_opt_out_keyword(text)
 
 
-# "leave ... alone" family (2026-12-21, holiday-safety add). "leave me alone" was already covered;
-# these are the variants that were not: us/them/her/him or a possessive object, and intervening words
-# ("leave me the hell alone", "leave me and my family alone"). Lives here (not the suppression file,
-# which skips where f5's local registry is absent) so it runs on main and in CI.
+# "leave ... alone" family (2026-12-21, holiday-safety add; revised after e8 review 12-21). Two branches:
+# me/us match anywhere (as "leave me alone" does on main); them/her/him/possessive match only as a command
+# (start of message, after sentence punctuation, or after please/just) so caregiver messages are not
+# suppressed. Lives here (not the suppression file, which skips where f5's local registry is absent) so it
+# runs on main and in CI.
 @pytest.mark.parametrize("text", [
     "leave me alone",  # the pre-existing case still matches
     "Leave us alone", "leave my family alone", "Leave me the hell alone", "leave us the hell alone",
     "Please leave my wife alone", "Leave me and my family alone", "Just leave them alone",
     "leave my mother alone", "Leave her alone", "Leave our house alone please", "Leave him alone",
+    "Leave my family alone",  # command at start (e8)
+    "leave me and my husband and kids alone",  # 5 intervening words, me/us anywhere (e8)
+    "leave me, and my family, alone",  # commas, me/us anywhere (e8)
 ])
 def test_leave_alone_family_is_opt_out(text):
     assert r.is_opt_out_request(text)
 
 
-# Benign "leave" wording the family pattern must NOT read as an opt-out.
+# Benign "leave" wording the family pattern must NOT read as an opt-out. The caregiver cases (e8 review
+# 12-21) have "leave <someone> alone" mid-clause, which must fall through to the classifier, never suppress.
 @pytest.mark.parametrize("text", [
     "Can you leave a key under the mat", "I'll leave work around 5", "leave the offer with my agent",
     "We leave for vacation on Monday", "alone time is nice but call me", "leave a voicemail anytime",
+    "I can't leave my mother alone, call me tomorrow", "I can't leave her alone right now",
+    "Don't like to leave him alone so evenings are best", "I don't leave my wife alone, she is sick",
+    "Had to leave my dad home alone today, can we talk at 5?",
 ])
 def test_leave_wording_not_opt_out(text):
     assert not r.is_opt_out_request(text)
