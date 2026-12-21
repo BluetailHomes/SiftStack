@@ -82,15 +82,18 @@ _OPT_OUT_PHRASE = re.compile(
     r"|\btake (?:me|my number|this number|my name) off\b"
     r"|\blose (?:my|this) number\b|\bunsubscribe\b|\bopt (?:me )?out\b|\bno more (?:texts|messages)\b"
     # "leave ... alone" family (2026-12-21, CEO-1214-HOLIDAY holiday-safety add). Two branches so that
-    # ordinary caregiver messages ("I can't leave my mother alone, call me tomorrow") are NOT read as
-    # opt-outs and permanently suppressed (e8 review 12-21).
-    #   me/us: match ANYWHERE, as "leave me alone" does on main. Up to 6 intervening words and commas,
-    #     so "leave me and my husband and kids alone" and "leave me, and my family, alone" are covered.
-    r"|\bleave (?:me|us)(?:,? \w+){0,6}?,? alone\b"
-    #   them/her/him/my X/our X: only as a COMMAND -- "leave" starts the message or a clause, or follows
-    #     please/just. Otherwise ("I can't leave her alone right now") it falls through to the classifier,
-    #     which still reads a genuine stop. Covers "Leave my family alone", "Please leave my wife alone".
-    r"|(?:^|[.!?;]\s*|\bplease |\bjust )leave (?:them|her|him|my \w+|our \w+)(?:,? \w+){0,3}?,? alone\b"
+    # ordinary caregiver messages ("I can't leave my mother alone, call me tomorrow") and interested
+    # sellers ("leave me an offer for the house alone") are NOT read as opt-outs and suppressed (e8 12-21).
+    #   me/us: match ANYWHERE, as "leave me alone" does on main, but only when the words between "me/us"
+    #     and "alone" are either "and <people>" ("leave me and my family alone") or an intensifier
+    #     (tf / the hell|heck|f* / completely / totally / both / all). Arbitrary words in between
+    #     ("leave me an offer ... alone", "leave me the price ... alone") no longer match.
+    r"|\bleave (?:me|us)(?:,? and(?: \w+){1,6}?,?)?(?: (?:tf|the (?:hell|heck|f\w*)|completely|totally|both|all))? alone\b"
+    #   them/her/him/my X/our X: only as a COMMAND -- "leave" starts the message or a clause (incl. after a
+    #     comma: "Not selling, leave my mom alone"), or follows please/just. The (?<!\bhome) lookbehind keeps
+    #     "home alone" from counting ("I just leave my mom home alone in the mornings"). Otherwise it falls
+    #     through to the classifier. Covers "Leave my family alone", "Please leave my wife alone".
+    r"|(?:^|[.!?,;]\s*|\bplease |\bjust )leave (?:them|her|him|my \w+|our \w+)(?:,? \w+){0,3}?,?(?<!\bhome) alone\b"
     # G3 (f3/f5 12-02, from Ty's list): "stop it", "stop calling", "no more calls", a sentence ending in Stop
     r"|\bstop it\b|\bstop calling\b|\bno more calls\b"
     r"|(?:^|[.!?,;:]\s*)stop[\s.!]*$")

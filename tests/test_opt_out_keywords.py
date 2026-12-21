@@ -36,6 +36,7 @@ def test_longer_wording_goes_to_classifier(text):
     "Leave my family alone",  # command at start (e8)
     "leave me and my husband and kids alone",  # 5 intervening words, me/us anywhere (e8)
     "leave me, and my family, alone",  # commas, me/us anywhere (e8)
+    "Not selling, leave my mom alone",  # command after a comma (e8 review 2 12-21)
 ])
 def test_leave_alone_family_is_opt_out(text):
     assert r.is_opt_out_request(text)
@@ -49,6 +50,11 @@ def test_leave_alone_family_is_opt_out(text):
     "I can't leave my mother alone, call me tomorrow", "I can't leave her alone right now",
     "Don't like to leave him alone so evenings are best", "I don't leave my wife alone, she is sick",
     "Had to leave my dad home alone today, can we talk at 5?",
+    # interested sellers the wider me/us span used to catch (e8 review 2 12-21)
+    "Leave me a message, I am home alone after 5",
+    "leave me an offer for the house alone, not the land",
+    "please leave me the price for the house alone",
+    "I just leave my mom home alone in the mornings, call then",
 ])
 def test_leave_wording_not_opt_out(text):
     assert not r.is_opt_out_request(text)
