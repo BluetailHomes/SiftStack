@@ -57,15 +57,56 @@ def _text(note: dict) -> str:
     return (note.get("message") or "").strip()
 
 
+def _q_id(note: dict) -> str:
+    """Stable id for a note row (fix #2, CEO-1219-QALIVE).
+
+    DataSift message rows key on 'uuid'; some rows also carry 'id'. The pre-fix
+    code read str(note.get("id")), which was the literal 'None' for every row
+    (rows have no 'id'), so only the FIRST Q: per record was ever answered - a
+    second Q: collided on the shared '[ai-qa re:None]' marker and was suppressed.
+    Prefer 'id' when truthy, else 'uuid'; never returns the string 'None'."""
+    return str(note.get("id") or note.get("uuid") or "")
+
+
 def _answered_q_ids(notes: list[dict]) -> set[str]:
-    """Q: note ids already answered, read from the marker on prior A: notes."""
+    """Q: note ids already answered, read from the marker on prior answer notes.
+
+    Both the AI-draft (A_PREFIX) and the record-facts fallback (FALLBACK_PREFIX)
+    carry the same marker, so both count as "this Q: is answered". The pre-fix
+    code only matched A_PREFIX, so a fallback-answered Q: looked pending and
+    could be answered twice.
+
+    Migration guard (fix #2, CEO-1219-QALIVE): before this fix every answer wrote
+    the literal marker '[ai-qa re:None]'. Historically the None-collision meant at
+    most one Q: per record was ever answered - the oldest, since pending_questions
+    sorts oldest-first and a later Q: collided on the same 'None' marker and was
+    suppressed. So each legacy 'None' marker is mapped to the real id of the
+    earliest not-yet-covered Q: note. Without this, once markers switch to real
+    ids an already-answered Q: would no longer match and could be answered a
+    second time if the record re-enters the working set via a new Q:."""
     done: set[str] = set()
+    none_count = 0
     for n in notes:
         t = _text(n)
-        if t.startswith(A_PREFIX):
+        if t.startswith(A_PREFIX) or t.startswith(FALLBACK_PREFIX):
             m = MARKER_RE.search(t)
             if m:
-                done.add(m.group(1))
+                g = m.group(1)
+                if g == "None":
+                    none_count += 1
+                else:
+                    done.add(g)
+    if none_count:
+        q_notes = [n for n in notes if _text(n).startswith(Q_PREFIX)]
+        q_notes.sort(key=lambda n: n.get("created_at") or n.get("created") or "")
+        mapped = 0
+        for n in q_notes:
+            if mapped >= none_count:
+                break
+            qid = _q_id(n)
+            if qid and qid not in done:
+                done.add(qid)
+                mapped += 1
     return done
 
 
@@ -74,7 +115,7 @@ def pending_questions(notes: list[dict]) -> list[dict]:
     answered = _answered_q_ids(notes)
     out = []
     for n in notes:
-        if _text(n).startswith(Q_PREFIX) and str(n.get("id")) not in answered:
+        if _text(n).startswith(Q_PREFIX) and _q_id(n) not in answered:
             out.append(n)
     out.sort(key=lambda n: n.get("created_at") or n.get("created") or "")
     return out
@@ -289,7 +330,7 @@ def _fallback_answer(api: Sift, uuid: str, q_text: str, q_id: str,
 def answer_one(api: Sift, orc: OpenRouterClient, brain: str, uuid: str,
                q_note: dict, *, dry_run: bool) -> dict:
     """Draft and (unless dry_run) post ONE A: note for one Q: note."""
-    q_id = str(q_note.get("id"))
+    q_id = _q_id(q_note)
     q_text = _text(q_note)
 
     # Fail closed with no brain (e8 item 3b): no brain = no standards, so never
