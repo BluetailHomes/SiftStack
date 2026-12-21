@@ -113,13 +113,30 @@ jobs:
           echo "error=$(jq -r '.result.error // "none"' _e2e/result.json)"
           echo "dry_run=$(jq -r '.dry_run' _e2e/result.json)"
           echo "counts=$(jq -c '.result.counts' _e2e/result.json)"
+          # Diagnostic (SYNTHETIC scenarios only): print the failed scenario ids
+          # and their assertion reasons (tokens like missing:'MISSING' /
+          # present:'$'). This NEVER touches .question or .answer, and excludes
+          # the real-record checks (scn-real-*) so no seller identifier leaks.
+          echo "failed_synth=$(jq -c '[.result.results[] | select(.status=="fail" and ((.id|startswith("scn-real"))|not)) | {id:.id, reasons:.reasons}]' _e2e/result.json)"
           # Gate: the brain must have loaded and no scenario may have failed.
+          # Runs last so the diagnostic above and the encrypt/upload steps
+          # (if: always()) still produce an artifact on failure.
           test "$(jq -r '.result.ok' _e2e/result.json)" = "true"
           test "$(jq -r '.result.counts.failed' _e2e/result.json)" = "0"
 
       - name: Encrypt result to the e2e public cert
+        # if: always() so a failing scenario run still produces a decryptable
+        # artifact (the gate test above fails the prior step; without this the
+        # encrypt/upload steps would be skipped and 69 could never see which
+        # scenario failed).
+        if: always()
         run: |
           set -euo pipefail
+          # Nothing to encrypt if an earlier step never wrote the result.
+          if [ ! -f _e2e/result.json ]; then
+            echo "no result.json to encrypt (earlier step failed before the run)"
+            exit 0
+          fi
           openssl smime -encrypt -aes-256-cbc -binary \
             -in _e2e/result.json -outform PEM -out _e2e/result.enc.pem \
             _e2e/e2e_cert.pem
@@ -128,12 +145,13 @@ jobs:
           rm -f _e2e/result.json
 
       - name: Upload encrypted result
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ops-e2e-result-encrypted
           path: _e2e/result.enc.pem
           retention-days: 7
-          if-no-files-found: error
+          if-no-files-found: warn
 
       - name: Rotate the e2e run token (invalidate it)
         if: always()
