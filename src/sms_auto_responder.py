@@ -81,7 +81,10 @@ _OPT_OUT_PHRASE = re.compile(
     r"|\bremove (?:me|my (?:number|name|info)|this number)\b"
     r"|\btake (?:me|my number|this number|my name) off\b"
     r"|\blose (?:my|this) number\b|\bunsubscribe\b|\bopt (?:me )?out\b|\bno more (?:texts|messages)\b"
-    r"|\bleave me alone\b"
+    # "leave ... alone" family (2026-12-21, CEO-1214-HOLIDAY holiday-safety add): the object may be
+    # me/us/them/her/him or a possessive ("my family", "our house"), with up to 3 words in between
+    # ("leave me the hell alone", "leave me and my family alone"). Add-only: "leave me alone" still matches.
+    r"|\bleave (?:me|us|them|her|him|my \w+|our \w+)(?: \w+){0,3} alone\b"
     # G3 (f3/f5 12-02, from Ty's list): "stop it", "stop calling", "no more calls", a sentence ending in Stop
     r"|\bstop it\b|\bstop calling\b|\bno more calls\b"
     r"|(?:^|[.!?,;:]\s*)stop[\s.!]*$")
