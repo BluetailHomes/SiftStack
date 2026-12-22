@@ -24,15 +24,21 @@ No secret is ever logged.
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
 import urllib.request
-from pathlib import Path
 
 from flask import Flask, jsonify, request
 
+# Brain loading lives in one shared module so the Flask app and the QA scan job
+# can never diverge on where the brain comes from (see brain_loader docstring).
+# Re-exported here under the historical names (brain, _normalize_brain,
+# _BRAIN_CACHE) so callers and tests keep working unchanged; _BRAIN_CACHE is the
+# SAME object as brain_loader._BRAIN_CACHE, so clearing app._BRAIN_CACHE clears
+# the real loader cache.
+from brain_loader import _BRAIN_CACHE, _normalize_brain  # noqa: F401
+from brain_loader import load_brain as brain
 from job_runner import RUN_AGAINST_SELLERS, run_job
 from logging_config import get_logger, log_event, new_run_id
 from openrouter_client import (AI_UNAVAILABLE_MSG, AITimeout, AIUnavailable,
@@ -42,50 +48,15 @@ from teammate import build_messages, retrieve_context
 LOG = get_logger("ops.app")
 app = Flask(__name__)
 
-_BRAIN_CACHE: dict[str, str] = {}
-
-
-def _normalize_brain(text: str) -> str:
-    """Match Path.read_text universal-newline behavior so the sha256 is stable
-    no matter whether the brain arrives via file or base64 env (CRLF -> LF)."""
-    return text.replace("\r\n", "\n").replace("\r", "\n")
-
-
-def brain() -> str:
-    # Preferred delivery: base64 in OPS_BRAIN_B64 (staged as a Fly secret at
-    # deploy). Keeps 75's private brain out of the public repo and the image,
-    # and never writes a brain file to disk. Falls back to OPS_BRAIN_PATH.
-    b64 = os.environ.get("OPS_BRAIN_B64", "")
-    if b64:
-        key = "b64:" + hashlib.sha256(b64.encode("utf-8")).hexdigest()[:16]
-        if key not in _BRAIN_CACHE:
-            try:
-                raw = base64.b64decode(b64, validate=True)
-                _BRAIN_CACHE[key] = _normalize_brain(raw.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
-                log_event(LOG, "brain_b64_decode_failed")
-                _BRAIN_CACHE[key] = ""
-        return _BRAIN_CACHE[key]
-    path = os.environ.get("OPS_BRAIN_PATH", "")
-    if path and path not in _BRAIN_CACHE:
-        p = Path(path)
-        _BRAIN_CACHE[path] = (
-            _normalize_brain(p.read_text(encoding="utf-8")) if p.exists() else ""
-        )
-    return _BRAIN_CACHE.get(path, "")
-
-
+# brain(), _normalize_brain and _BRAIN_CACHE are imported from brain_loader
+# above. brain_sha256() is defined here (not imported) so it hashes whatever the
+# module-local brain() returns -- tests monkeypatch app.brain and expect
+# app.brain_sha256() to follow. It lets the deploy report confirm the deployed
+# brain is byte-for-byte 75's final file (/health prints it; 75 compares it to
+# `sha256sum chat_brain_75.md`).
 def brain_sha256() -> str:
-    """First 12 hex chars of the loaded brain's sha256, or "" if no brain.
-
-    Lets the 16:30 report confirm the deployed brain is byte-for-byte 75's final
-    file (e8 item 3a): /health prints this and 75 compares it to
-    `sha256sum chat_brain_75.md`.
-    """
-    text = brain()
-    if not text:
-        return ""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+    b = brain()
+    return hashlib.sha256(b.encode("utf-8")).hexdigest()[:12] if b else ""
 
 
 # Brain-missing is a deploy/config fault, not a model outage. Fire ONE alert to
@@ -122,11 +93,17 @@ def _orc() -> OpenRouterClient:
 # --------------------------------------------------------------- /health
 @app.get("/health")
 def health():
+    # Lazy import (qa_jobs pulls sift_client/qa_processor) and call the job's own
+    # brain accessor, so /health exercises the QA scan path independently rather
+    # than assuming it matches. Both route through brain_loader now, so this
+    # must track brain_loaded; divergence here means the QA path regressed.
+    from qa_jobs import _brain as qa_scan_brain
     return jsonify({
         "ok": True,
         "app": "bluetail-ops",
         "brain_loaded": bool(brain()),
         "brain_sha256": brain_sha256(),  # first 12 hex; must match 75's file
+        "qa_scan_brain_loaded": bool(qa_scan_brain()),
         "run_against_sellers": RUN_AGAINST_SELLERS,  # False until Saturday
         "openrouter_key": bool(os.environ.get("OPENROUTER_API_KEY")),
         "datasift_key": bool(os.environ.get("REISIFT_API_KEY")),

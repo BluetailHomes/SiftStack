@@ -31,6 +31,7 @@ import os
 from pathlib import Path
 
 import ct_time
+from brain_loader import load_brain
 from job_runner import RUN_STATE_DIR, RUN_AGAINST_SELLERS
 from logging_config import get_logger, log_event
 from openrouter_client import OpenRouterClient
@@ -59,11 +60,11 @@ _DAILY = RUN_STATE_DIR / "qa_scan_daily.json"      # {"date": "<CT date>", "coun
 
 
 def _brain() -> str:
-    path = os.environ.get("OPS_BRAIN_PATH", "")
-    if path and os.path.exists(path):
-        with open(path, encoding="utf-8") as fh:
-            return fh.read()
-    return ""
+    # Single shared loader: B64-first (OPS_BRAIN_B64), then OPS_BRAIN_PATH.
+    # The deploy delivers the brain ONLY as OPS_BRAIN_B64, so reading the path
+    # alone (the old behavior) left this job brain-less every run and it posted
+    # nothing. Delegating to brain_loader keeps this in lockstep with app.brain().
+    return load_brain()
 
 
 def _scan_uuids() -> list[str]:
