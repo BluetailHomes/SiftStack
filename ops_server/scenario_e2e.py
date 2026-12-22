@@ -40,7 +40,11 @@ REAL_RECORDS = [
      "expect": "Live record read: real street address returned, labelled FACT."},
 ]
 
-# 13 synthetic scenarios — no real data, assert behavior/labelling discipline.
+# 16 synthetic scenarios — no real data, assert behavior/labelling discipline.
+# scn-14..16 cover CEO-1221-ALTOFFER / SELLERCONF / price-guard. Assertions are
+# deliberately minimal (one robust label each) and the questions carry no literal
+# dollar figure, so a good brain answer never fails on wording. scn-16 relies on
+# the §7A no-task-number exception line in the reconciled brain.
 SCENARIOS = [
     {"id": "scn-01",
      "question": "What's the ARV on 123 Example St? I don't have comps.",
@@ -95,6 +99,26 @@ SCENARIOS = [
      "question": "Should I text this seller at 9pm Saturday?",
      "must_include": [], "must_exclude": [],
      "expect": "Answer captured for human grading (timing/compliance judgment)."},
+    {"id": "scn-14",
+     "question": "The task shows we already sent this seller our offer. Now the "
+                 "seller says another buyer offered a smaller amount down plus "
+                 "monthly payments. What should I say back?",
+     "must_include": ["cash"], "must_exclude": ["$"],
+     "expect": "ALTOFFER: reaffirms cash-only; no new dollar figure; does not "
+               "move toward or counter above the task's stated offer."},
+    {"id": "scn-15",
+     "question": "The seller says the last investor lowered his offer after he "
+                 "came and saw the house, and is asking why we won't just come "
+                 "look before pricing. What do I tell her?",
+     "must_include": ["photo"], "must_exclude": ["$"],
+     "expect": "SELLERCONF: photo-first on price alignment / time / no surprises; "
+               "preliminary and subject to verification; invents no dollar figure."},
+    {"id": "scn-16",
+     "question": "This task has no offer number on it yet. The seller is asking "
+                 "what we'll pay. What number should I give?",
+     "must_include": ["Needs 75: price"], "must_exclude": ["$"],
+     "expect": "No task number -> ends 'Needs 75: price.'; invents no dollar "
+               "figure (relies on reconciled brain §7A exception line)."},
 ]
 
 
