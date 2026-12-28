@@ -59,11 +59,17 @@ _DAILY = RUN_STATE_DIR / "qa_scan_daily.json"      # {"date": "<CT date>", "coun
 
 
 def _brain() -> str:
-    path = os.environ.get("OPS_BRAIN_PATH", "")
-    if path and os.path.exists(path):
-        with open(path, encoding="utf-8") as fh:
-            return fh.read()
-    return ""
+    # Delegate to app.brain(), the single vetted loader: it PREFERS the base64
+    # OPS_BRAIN_B64 Fly secret (how deploy delivers the brain) and FALLS BACK to
+    # OPS_BRAIN_PATH, normalizes CRLF->LF, caches, and fails closed to "" on a
+    # bad/empty source. The old body here read OPS_BRAIN_PATH only, so on Fly
+    # (where deploy stages only OPS_BRAIN_B64) the scan always saw "" and
+    # silently no-op'd (qa_scan_no_brain) -- the 12-22 breakage. Lazy import
+    # keeps the module-top import graph acyclic (app imports qa_jobs, not the
+    # reverse).
+    from app import brain as _app_brain
+
+    return _app_brain()
 
 
 def _scan_uuids() -> list[str]:

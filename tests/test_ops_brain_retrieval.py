@@ -27,6 +27,7 @@ import app  # noqa: E402
 import retrieval  # noqa: E402
 import teammate  # noqa: E402
 import scenario_e2e  # noqa: E402
+import qa_jobs  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -100,6 +101,29 @@ def test_brain_b64_wins_over_path(tmp_path, monkeypatch):
     monkeypatch.setenv("OPS_BRAIN_B64",
                        base64.b64encode(b"from b64").decode())
     assert app.brain() == "from b64"
+
+
+# ------------------------------------------------ qa_jobs._brain() delegation
+# The scheduled QA scan must read the SAME brain the /chat path does. The old
+# qa_jobs._brain() read OPS_BRAIN_PATH only, so on Fly (deploy stages only
+# OPS_BRAIN_B64) the scan saw "" and silently no-op'd (the 12-22 breakage).
+# These assert it now delegates to app.brain(): B64-first and fail-closed.
+def test_qa_brain_reads_b64_like_app(monkeypatch):
+    text = "FACT: scan and chat share one brain."
+    monkeypatch.setenv("OPS_BRAIN_B64",
+                       base64.b64encode(text.encode("utf-8")).decode("ascii"))
+    assert qa_jobs._brain() == text
+    assert qa_jobs._brain() == app.brain()   # identical source
+
+
+def test_qa_brain_fails_closed_with_no_source():
+    # autouse fixture deleted both env vars -> scan must see "", not raise.
+    assert qa_jobs._brain() == ""
+
+
+def test_qa_brain_fails_closed_on_bad_b64(monkeypatch):
+    monkeypatch.setenv("OPS_BRAIN_B64", "!!!not base64!!!")
+    assert qa_jobs._brain() == ""
 
 
 # --------------------------------------------------------------- retrieval
