@@ -36,21 +36,50 @@ class LockBusy(RuntimeError):
 
 
 @contextmanager
-def run_lock(job: str, stale_seconds: int = 3600):
-    """Exclusive per-job lock. A lock older than stale_seconds is reclaimed
-    (crash recovery). Raises LockBusy if another live run holds it."""
+def run_lock(job: str, stale_seconds: int = 900):
+    """Exclusive per-job lock (CEO-1228-DUPFIX).
+
+    ATOMIC acquire via os.open(O_CREAT|O_EXCL): the OS guarantees that exactly
+    one caller creates the lock file, so two gunicorn workers waking in the same
+    slot can never both acquire it (the old check-then-write was a TOCTOU race -
+    both saw no lock, both wrote, both ran, and a seller Q: got two A: notes).
+    The loser raises LockBusy and its run_job returns skipped=locked.
+
+    Crash recovery (condition 2 - a crashed worker must not block forever): a
+    lock whose mtime is older than stale_seconds is reclaimed. stale_seconds is
+    kept comfortably larger than any real run so a live-but-slow run is never
+    reclaimed out from under itself (which would re-introduce concurrency); only
+    a genuinely dead holder is cleared, and within one slot."""
     lock = RUN_STATE_DIR / f"{job}.lock"
-    if lock.exists():
-        age = time.time() - lock.stat().st_mtime
-        if age < stale_seconds:
-            raise LockBusy(f"{job} locked ({int(age)}s old)")
-        log_event(LOG, "lock_reclaimed_stale", job=job, age_s=int(age))
-        lock.unlink(missing_ok=True)
-    lock.write_text(str(os.getpid()))
+    acquired = False
+    while True:
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            # A lock already exists. Reclaim it ONLY if it is stale (dead holder);
+            # never steal a live lock - that is the whole point of the fix.
+            try:
+                age = time.time() - lock.stat().st_mtime
+            except FileNotFoundError:
+                continue  # holder released between our create and stat; retry
+            if age < stale_seconds:
+                raise LockBusy(f"{job} locked ({int(age)}s old)")
+            log_event(LOG, "lock_reclaimed_stale", job=job, age_s=int(age))
+            try:
+                lock.unlink()
+            except FileNotFoundError:
+                pass  # another worker reclaimed first; retry the create
+            continue
+        else:
+            with os.fdopen(fd, "w") as fh:
+                fh.write(f"{os.getpid()} {int(time.time())}")
+            acquired = True
+            break
     try:
         yield
     finally:
-        lock.unlink(missing_ok=True)
+        if acquired:
+            lock.unlink(missing_ok=True)
 
 
 def _slot_marker(job: str, slot: str) -> Path:
@@ -68,7 +97,7 @@ def mark_slot(job: str, slot: str) -> None:
 
 
 def run_job(job: str, fn, *, slot: str | None = None,
-            stale_seconds: int = 3600, **kwargs) -> dict:
+            stale_seconds: int = 900, **kwargs) -> dict:
     """Run `fn(run_id=..., dry_run=..., **kwargs)` under lock + slot guard.
     Returns a structured result dict; never raises past the logger."""
     run_id = new_run_id()
